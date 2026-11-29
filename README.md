@@ -20,7 +20,7 @@ The app isn't notarised: the first time, macOS refuses to open it. Go to **Syste
 
 - A Mac with Apple silicon (M1 or later). For ray tracing an M3 or later is recommended (hardware ray tracing).
 - macOS 14 or newer.
-- Your own copy of the games: **Thief Gold** (or Thief: The Dark Project) and/or **Thief II: The Metal Age**, from Steam or GOG. They are not included. Copy the game's folder from a Windows install, or unpack the GOG installer with `innoextract`.
+- Your own copy of the games: **Thief Gold** (or Thief: The Dark Project) and/or **Thief II: The Metal Age**, from Steam or GOG. They are not included. Put the GOG installer in your Downloads (the installer unpacks it into `~/Games`), use a copy installed in a CrossOver, Whisky or Sikarugir bottle (played from there), or copy the game's folder from a Windows install. TFix is not needed.
 
 ## Features
 

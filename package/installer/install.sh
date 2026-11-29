@@ -20,7 +20,8 @@
 # and Desktop: the installed launcher is asked, and listed in the privacy settings), and
 # from its File menu (Find Games Again).
 #
-# Nothing of the games is copied: the launcher plays them where they are (and the game
+# A game found only as its GOG installer in Downloads is unpacked into ~/Games (with
+# innoextract). Nothing else of the games is copied: the launcher plays them where they are (and the game
 # keeps its saves there, as it always has). The Black Parade, when it was found outside
 # Thief Gold's FMs folder, is put in it.
 
@@ -144,7 +145,7 @@ game_dirs() {
   for r in "$@"; do
     [ -d "$r" ] || continue
     find "$r" -maxdepth 6 \( -name '.Trash' -o -name 'Thief RT' -o -name 'Xcode*.app' -o -name '*.photoslibrary' \
-      -o -name 'FMs' -o -name 'node_modules' -o -name '.git' \) -prune -o -type f -iname cam.cfg -print 2>>"$LOG"
+      -o -name 'FMs' -o -name 'node_modules' -o -name '.git' -o -path '*/drive_c/windows' \) -prune -o -type f -iname cam.cfg -print 2>>"$LOG"
   done | while IFS= read -r f; do dirname "$f"; done | awk '!seen[$0]++'
 }
 
@@ -157,6 +158,22 @@ GAME_ROOTS=("$HOME/Games" "$HOME/Library/Application Support/Steam/steamapps/com
             "$HOME/Library/Application Support/Steam/SteamApps/common" "$HOME/Applications" "/Applications"
             "$DOWNLOADS" "$HOME/Documents" "$HOME/Desktop"
             "$HOME/Library/Application Support/CrossOver/Bottles" "$HOME/Library/Containers/com.isaacmarovitz.Whisky/Bottles")
+# Windows games installed with Wine: each bottle's C: drive searched from its top, so a copy
+# installed by Steam inside it (drive_c/Program Files (x86)/Steam/steamapps/common/...) is
+# in reach -- CrossOver's and Whisky's bottles, and Sikarugir's (and Kegworks' and
+# Wineskin's) wrappers, apps with the drive inside them
+wine_drives() {
+  local b w
+  for b in "$HOME/Library/Application Support/CrossOver/Bottles"/*/drive_c \
+           "$HOME/Library/Containers/com.isaacmarovitz.Whisky/Bottles"/*/drive_c; do
+    [ -d "$b" ] && echo "$b"
+  done
+  for w in "$HOME/Applications/Sikarugir"/*.app "/Applications/Sikarugir"/*.app \
+           "$HOME/Applications/Kegworks"/*.app "$HOME/Applications/Wineskin"/*.app; do
+    [ -d "$w" ] && find "$w" -maxdepth 4 -type d -name drive_c 2>>"$LOG"
+  done
+}
+while IFS= read -r b; do GAME_ROOTS+=("$b"); done < <(wine_drives)
 
 # --- the engine and the launcher ------------------------------------------------------
 
@@ -215,7 +232,7 @@ fi
 
 r="$(message "Thief RT: Thief Gold and Thief II -- and their fan missions, The Black Parade among them -- with path-traced lighting, for Apple silicon Macs.
 
-The installer looks for your copies of the games on this Mac (from Steam or GOG: the game's folder, copied from a PC or a Windows install), and for The Black Parade and the Thief Gold and Thief II HD Mods in your Downloads, then puts a launcher in Applications.
+The installer looks for your copies of the games on this Mac (from Steam or GOG: the game's folder, copied from a PC or a Windows install, installed in a CrossOver, Whisky or Sikarugir bottle, or GOG's installer in your Downloads), and for The Black Parade and the Thief Gold and Thief II HD Mods in your Downloads, then puts a launcher in Applications.
 
 macOS may ask whether the installer can read your Downloads and Documents folders: that is where it looks." "Quit" "Continue")"
 [ "$r" = "Continue" ] || exit 0
@@ -257,6 +274,35 @@ TAKE_T2HD="" T2HD_HAVE="" T2HD_SRC="" T2HD_NOTE=""
 if [ -z "$DEFER" ]; then
 notify "Looking for the games..."
 
+# --- the tools for Windows installers ---------------------------------------------------
+
+# The games' GOG installers and the HD Mods' are Windows installers: NSIS installers (Thief 2 HD Mod 1.0: unpacked with
+# 7-Zip) or Inno Setup ones (unpacked with innoextract). Both are Thief RT's own (in this
+# app's Resources; or in the kit, next to this script's folder), copied out and their
+# download quarantine taken off, so macOS runs them; else Homebrew's.
+own_tool() {   # $1: its name in Resources, $2: its path in the kit, $3: a test argument
+  local x d
+  for x in "$RES/$1" "$(dirname "$0")/../$2"; do
+    [ -f "$x" ] || continue
+    d="$(mktemp -d "${TMPDIR:-/tmp}/thiefrt-tool.XXXXXX")"
+    if cp "$x" "$d/$1" 2>>"$LOG"; then
+      xattr -c "$d/$1" 2>/dev/null
+      chmod +x "$d/$1"
+      "$d/$1" $3 >&3 2>&1 && { echo "$d/$1"; return; }
+    fi
+  done
+}
+INNOEXTRACT="$(own_tool innoextract innoextract/innoextract --version)"
+[ -z "$INNOEXTRACT" ] && INNOEXTRACT="$(command -v innoextract 2>/dev/null)"
+for x in /opt/homebrew/bin/innoextract /usr/local/bin/innoextract; do
+  [ -z "$INNOEXTRACT" ] && [ -x "$x" ] && INNOEXTRACT="$x"
+done
+SEVENZIP="$(own_tool 7zz 7zip/7zz i)"
+[ -z "$SEVENZIP" ] && SEVENZIP="$(command -v 7zz 2>/dev/null)"
+for x in /opt/homebrew/bin/7zz /usr/local/bin/7zz; do
+  [ -z "$SEVENZIP" ] && [ -x "$x" ] && SEVENZIP="$x"
+done
+
 # --- the games -----------------------------------------------------------------------
 
 # what was found before (an update): first
@@ -274,6 +320,65 @@ while IFS= read -r d; do
   esac
   [ -n "$TG_DIR" ] && [ -n "$T2_DIR" ] && break
 done < <(game_dirs "${GAME_ROOTS[@]}")
+
+# A game not found, but its GOG installer in Downloads (setup_thief_gold_*.exe,
+# setup_thief_2_the_metal_age_*.exe, with any .bin parts beside it): unpacked with
+# innoextract into ~/Games/<the game>, and played from there like any other copy. The
+# installer is left as it is.
+GAMES_HOME="$HOME/Games"
+gog_kind() {   # an installer's game, by its files: tg, t2 or nothing
+  local l
+  l="$("$INNOEXTRACT" -l "$1" 2>>"$LOG")" || return 0
+  printf '%s\n' "$l" | grep -qiE '"([^"]*/)?cam\.cfg"' || return 0
+  if printf '%s\n' "$l" | grep -qiE '"([^"]*/)?(thief2|t2)\.exe"'; then echo t2
+  elif printf '%s\n' "$l" | grep -qiE '"([^"]*/)?thief\.exe"'; then echo tg
+  fi
+}
+gog_unpack() {   # <installer> <folder name>: the game's folder in ~/Games, or nothing
+  local tmp d dest="$GAMES_HOME/$2"
+  [ -e "$dest" ] && dest="$GAMES_HOME/$2 (GOG)"
+  [ -e "$dest" ] && return 1
+  mkdir -p "$GAMES_HOME" || return 1
+  tmp="$(mktemp -d "$GAMES_HOME/.thiefrt-gog.XXXXXX")" || return 1
+  if "$INNOEXTRACT" -s --exclude-temporary -d "$tmp" "$1" >&3 2>&1; then
+    d="$(find "$tmp" -maxdepth 3 -type f -iname cam.cfg 2>/dev/null | head -1)"
+    if [ -n "$d" ] && mv "$(dirname "$d")" "$dest"; then
+      rm -rf "$tmp"
+      echo "$dest"
+      return 0
+    fi
+  fi
+  rm -rf "$tmp"
+  return 1
+}
+GOG_NOTE=""
+if [ -z "$TG_DIR" ] || [ -z "$T2_DIR" ]; then
+  while IFS= read -r a; do
+    if [ -z "$INNOEXTRACT" ]; then
+      GOG_NOTE="
+
+A GOG installer for Thief is in your Downloads ($(basename "$a")), but the tool to unpack it is missing from this copy of Thief RT: download Thief RT again, or install it (in Terminal: $BREW_INNO), then choose File > Find Games Again in Thief RT."
+      break
+    fi
+    k="$(gog_kind "$a")"
+    case "$k" in
+      tg) [ -n "$TG_DIR" ] && continue; name="Thief Gold" ;;
+      t2) [ -n "$T2_DIR" ] && continue; name="Thief II" ;;
+      *) continue ;;
+    esac
+    r="$(message "$name's GOG installer is in your Downloads: $(basename "$a")
+
+Unpack it into ${GAMES_HOME/#$HOME/$TILDE}/$name, to play it from there? It takes a minute or two, and about as much space as the installer. The installer itself is left as it is." "Skip" "Unpack it")"
+    [ "$r" = "Unpack it" ] || continue
+    notify "Unpacking $name from its GOG installer..."
+    if d="$(gog_unpack "$a" "$name")" && [ "$(game_kind "$d")" = "$k" ]; then
+      if [ "$k" = tg ]; then TG_DIR="$d"; else T2_DIR="$d"; fi
+      echo "gog: $a -> $d" >&3
+    else
+      message "$name's GOG installer could not be unpacked. (The details are in $LOG.)" >/dev/null
+    fi
+  done < <(find "$DOWNLOADS" -maxdepth 1 -type f -iname 'setup_thief*.exe' 2>/dev/null | sort)
+fi
 echo "found: TG=$TG_DIR T2=$T2_DIR" >&3
 
 TG_FOUND="Thief Gold  (found: ${TG_DIR/#$HOME/$TILDE})"
@@ -367,32 +472,6 @@ fi
 # mod_path). Found as: the folder already there; an HDMOD folder elsewhere (copied from a
 # Windows install); an archive holding one; or its Windows installer (Thief1HDMod1.2.exe).
 
-# The HD Mods' Windows installers are NSIS installers (Thief 2 HD Mod 1.0: unpacked with
-# 7-Zip) or Inno Setup ones (unpacked with innoextract). Both are Thief RT's own (in this
-# app's Resources; or in the kit, next to this script's folder), copied out and their
-# download quarantine taken off, so macOS runs them; else Homebrew's.
-own_tool() {   # $1: its name in Resources, $2: its path in the kit, $3: a test argument
-  local x d
-  for x in "$RES/$1" "$(dirname "$0")/../$2"; do
-    [ -f "$x" ] || continue
-    d="$(mktemp -d "${TMPDIR:-/tmp}/thiefrt-tool.XXXXXX")"
-    if cp "$x" "$d/$1" 2>>"$LOG"; then
-      xattr -c "$d/$1" 2>/dev/null
-      chmod +x "$d/$1"
-      "$d/$1" $3 >&3 2>&1 && { echo "$d/$1"; return; }
-    fi
-  done
-}
-INNOEXTRACT="$(own_tool innoextract innoextract/innoextract --version)"
-[ -z "$INNOEXTRACT" ] && INNOEXTRACT="$(command -v innoextract 2>/dev/null)"
-for x in /opt/homebrew/bin/innoextract /usr/local/bin/innoextract; do
-  [ -z "$INNOEXTRACT" ] && [ -x "$x" ] && INNOEXTRACT="$x"
-done
-SEVENZIP="$(own_tool 7zz 7zip/7zz i)"
-[ -z "$SEVENZIP" ] && SEVENZIP="$(command -v 7zz 2>/dev/null)"
-for x in /opt/homebrew/bin/7zz /usr/local/bin/7zz; do
-  [ -z "$SEVENZIP" ] && [ -x "$x" ] && SEVENZIP="$x"
-done
 
 # a Windows installer's files, one per line (each from a /), after the line "nsis" or
 # "inno" (how it is unpacked); nothing if it is neither
@@ -773,7 +852,7 @@ fi
 if [ -n "$SETUP" ]; then
   [ -n "$games" ] || games="
    (none)"
-  message "Your games for Thief RT:$games$BP_NOTE$HD_NOTE$T2HD_NOTE" >/dev/null
+  message "Your games for Thief RT:$games$BP_NOTE$HD_NOTE$T2HD_NOTE$GOG_NOTE" >/dev/null
   exit 0
 fi
 if [ -n "$DEFER" ]; then
@@ -791,7 +870,7 @@ r="$(message "Done. Thief RT is in your ${APPS/#$HOME/$TILDE} folder.$games
 
 Open it to choose the game (or a fan mission from its FMs folder), ray tracing or OpenGL, and the quality: Ultra, High, Medium or Low. In the game, Cmd+, (or F10) shows the ray tracing settings.
 
-The first time a level is played, the materials of its textures are made and kept: it can look plain for a few seconds.$BP_NOTE$HD_NOTE$T2HD_NOTE" "Show in Finder" "Open Thief RT")"
+The first time a level is played, the materials of its textures are made and kept: it can look plain for a few seconds.$BP_NOTE$HD_NOTE$T2HD_NOTE$GOG_NOTE" "Show in Finder" "Open Thief RT")"
 case "$r" in
   "Open Thief RT") open "$A" ;;
   "Show in Finder") open -R "$A" ;;
