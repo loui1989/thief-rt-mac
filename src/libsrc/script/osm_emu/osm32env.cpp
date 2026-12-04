@@ -271,13 +271,31 @@ cEnvironment::~cEnvironment()
 }
 
 cEnvironment::cEnvironment()
- : m_imports(0),
+ : m_pointerSize(4),
+   m_imports(0),
    m_memory(0),
    m_moduleHandle(0),
    m_errno(0),
    m_strtokNext(0),
    m_lastError(0)
 {
+}
+
+bool cEnvironment::WritePointer(cMemory *memory, uint32_t address, uint32_t value,
+                                std::string *error) const
+{
+   return m_pointerSize == 8 ? memory->Write64(address, value, error)
+                             : memory->Write32(address, value, error);
+}
+
+uint32_t cEnvironment::ReallocGuest(uint32_t address, uint32_t size, std::string *error)
+{
+   return m_heap.Realloc(address, size, error);
+}
+
+uint32_t cEnvironment::GuestSize(uint32_t address) const
+{
+   return m_heap.GetSize(address);
 }
 
 uint32_t cEnvironment::ScriptManagerAddress() const { return kScriptMan; }
@@ -326,13 +344,19 @@ bool cEnvironment::Prepare(cImage *image, cMemory *memory,
            kThreadEnvironmentBlock);
    Write32(proxies + (kThreadEnvironmentBlock - kProxyBase) + 4,
            0x70100000);
-   Write32(proxies + (kScriptMan - kProxyBase), kScriptManVtable);
-   Write32(proxies + (kAllocator - kProxyBase), kAllocatorVtable);
+   // (the objects and their vtables: pointers of the guest's size; the high
+   // half of an x64 one zero)
+   // (x64: the vtables twice the size, past the rest)
+   const unsigned P = m_pointerSize;
+   const uint32_t scriptManVtable = P == 8 ? kProxyBase + 0xc00 : kScriptManVtable;
+   const uint32_t allocatorVtable = P == 8 ? kProxyBase + 0xe00 : kAllocatorVtable;
+   Write32(proxies + (kScriptMan - kProxyBase), scriptManVtable);
+   Write32(proxies + (kAllocator - kProxyBase), allocatorVtable);
    for (unsigned i = 0; i < 64; ++i)
-      Write32(proxies + (kScriptManVtable - kProxyBase) + i * 4,
+      Write32(proxies + (scriptManVtable - kProxyBase) + i * P,
               kScriptManTrap + i * kTrapStride);
    for (unsigned i = 0; i < 16; ++i)
-      Write32(proxies + (kAllocatorVtable - kProxyBase) + i * 4,
+      Write32(proxies + (allocatorVtable - kProxyBase) + i * P,
               kAllocatorTrap + i * kTrapStride);
    m_atoms.clear();
    g_Osm32Proxies -= static_cast<long>(m_services.size());
@@ -411,7 +435,7 @@ bool cEnvironment::InvokeAllocator(unsigned slot, sCpuState *state,
              !memory->Read32(iid, &iidData1, error))
             return false;
          const bool supported = iidData1 == 2;
-         if (!memory->Write32(output, supported ? kAllocator : 0, error))
+         if (!WritePointer(memory, output, supported ? kAllocator : 0, error))
             return false;
          return ReturnStdcall(state, memory, 12,
                               supported ? 0 : 0x80004002u, error);
@@ -496,14 +520,14 @@ bool cEnvironment::InvokeScriptManager(unsigned slot, sCpuState *state,
       sServiceProxy proxy;
       proxy.id = serviceId;
       proxy.native = 0;
-      proxy.object = m_heap.Alloc(4, error);
-      proxy.vtable = m_heap.Alloc(kServiceSlots * 4, error);
+      proxy.object = m_heap.Alloc(m_pointerSize, error);
+      proxy.vtable = m_heap.Alloc(kServiceSlots * m_pointerSize, error);
       proxy.references = 1;
       if (!proxy.object || !proxy.vtable ||
-          !memory->Write32(proxy.object, proxy.vtable, error))
+          !WritePointer(memory, proxy.object, proxy.vtable, error))
          return false;
       for (unsigned i = 0; i < kServiceSlots; ++i)
-         if (!memory->Write32(proxy.vtable + i * 4,
+         if (!WritePointer(memory, proxy.vtable + i * m_pointerSize,
                               kServiceTrap + i * kTrapStride, error))
             return false;
       m_services.push_back(proxy);
@@ -556,7 +580,7 @@ bool cEnvironment::QueryAggregate(sCpuState *state, cMemory *memory, std::string
    }
    if (unknown || scriptMan)
    {
-      if (result && !memory->Write32(result, kScriptMan, error)) return false;
+      if (result && !WritePointer(memory, result, kScriptMan, error)) return false;
       return ReturnStdcall(state, memory, 12, 0, error);
    }
    if (lg && n - 0x7a80u < 0x4000u && EngineInterfaceAvailable(n - 0x7a80u))
@@ -571,10 +595,10 @@ bool cEnvironment::QueryAggregate(sCpuState *state, cMemory *memory, std::string
          }
       if (!object && !(object = CreateInterfaceProxy(id, 0, error)))
          return false;
-      if (result && !memory->Write32(result, object, error)) return false;
+      if (result && !WritePointer(memory, result, object, error)) return false;
       return ReturnStdcall(state, memory, 12, 0, error);
    }
-   if (result && !memory->Write32(result, 0, error)) return false;
+   if (result && !WritePointer(memory, result, 0, error)) return false;
    return ReturnStdcall(state, memory, 12, 0x80004002u, error);
 }
 
@@ -585,13 +609,13 @@ sServiceProxy proxy;
 proxy.id = id;
 proxy.native = native;
 proxy.references = 1;
-proxy.object = m_heap.Alloc(4, error);
-proxy.vtable = m_heap.Alloc(kSlots * 4, error);
+proxy.object = m_heap.Alloc(m_pointerSize, error);
+proxy.vtable = m_heap.Alloc(kSlots * m_pointerSize, error);
 if (!proxy.object || !proxy.vtable || !m_memory ||
-    !m_memory->Write32(proxy.object, proxy.vtable, error))
+    !WritePointer(m_memory, proxy.object, proxy.vtable, error))
    return 0;
 for (unsigned i = 0; i < kSlots; ++i)
-   if (!m_memory->Write32(proxy.vtable + i * 4, kServiceTrap + i * kTrapStride, error))
+   if (!WritePointer(m_memory, proxy.vtable + i * m_pointerSize, kServiceTrap + i * kTrapStride, error))
       return 0;
 m_services.push_back(proxy);
 ++g_Osm32Proxies;
@@ -656,10 +680,10 @@ bool cEnvironment::InvokeScriptService(unsigned slot, sCpuState *state,
                           (lg && n - 0x7a80u == proxy->id);
       if (!itself)
       {
-         if (output && !memory->Write32(output, 0, error)) return false;
+         if (output && !WritePointer(memory, output, 0, error)) return false;
          return ReturnStdcall(state, memory, 12, 0x80004002u, error);
       }
-      if (!memory->Write32(output, proxy->object, error))
+      if (!WritePointer(memory, output, proxy->object, error))
          return false;
       ++proxy->references;
       return ReturnStdcall(state, memory, 12, 0, error);

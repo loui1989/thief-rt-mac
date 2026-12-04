@@ -1,6 +1,7 @@
 // Portable execution and ABI wrapper for legacy 32-bit OSM modules.
 
 #include <osm_emu/osm32rt.h>
+#include <osm_emu/osm64env.h>
 
 #include <string.h>
 #include <stdio.h>
@@ -17,6 +18,15 @@ const uint32_t kStackBase = 0x70000000;
 const uint32_t kStackSize = 0x00100000;
 const uint32_t kStop = 0xffff0000;
 
+// an x86-64 module: where it is loaded (below 4 GB), its stack (a slice of
+// it for each nested call), where the bridge builds its 32-bit frames
+const uint32_t kWideImageBase = 0x10000000;
+const uint32_t kWideStackBase = 0x68000000;
+const uint32_t kWideStackSize = 0x00800000;
+const uint32_t kWideStackSlice = 0x00040000;
+const uint32_t kWideFrames = 0x6f000000;
+const uint32_t kWideFramesSize = 0x00020000;
+
 bool Fail(std::string *error, const char *message)
 {
    if (error)
@@ -28,6 +38,34 @@ bool Fail(std::string *error, const char *message)
 
 namespace osm32
 {
+
+struct sWideModule
+{
+   osm64::cCpu cpu;
+   osm64::cWin64 win64;
+   osm64::cBridge bridge;
+};
+
+cMemory &cModule::Memory()
+{
+   return m_wide ? m_wide->cpu.Memory() : Memory();
+}
+
+const cMemory &cModule::Memory() const
+{
+   return m_wide ? m_wide->cpu.Memory() : Memory();
+}
+
+bool cModule::ReadPointer(uint32_t address, uint32_t *value, std::string *error) const
+{
+   return Memory().Read32(address, value, error);
+}
+
+bool cModule::WritePointer(uint32_t address, uint32_t value, std::string *error)
+{
+   return m_wide ? Memory().Write64(address, value, error)
+                 : Memory().Write32(address, value, error);
+}
 
 sValue::sValue()
  : type(kValueUndefined),
@@ -54,6 +92,12 @@ bool cModule::Call(uint32_t function, const uint32_t *arguments,
 {
    if (!function)
       return Fail(error, "cannot call a null guest function");
+   // (a guest's own calls to the host: not an x64 one's floats)
+   sWideCall *const wideCall = g_wideCall;
+   g_wideCall = 0;
+   struct sRestore { sWideCall *call; ~sRestore() { g_wideCall = call; } } restore = { wideCall };
+   if (m_wide)
+      return CallWide(function, arguments, argumentCount, result, error);
    const unsigned kStackSlice = 0x00010000;
    const unsigned kMaximumCallDepth = kStackSize / kStackSlice;
    if (m_callDepth >= kMaximumCallDepth)
@@ -106,7 +150,7 @@ bool cModule::CopyString(const char *value, uint32_t *address,
    *address = m_environment->AllocGuest(static_cast<uint32_t>(length), error);
    if (!*address)
       return false;
-   if (!m_cpu.Memory().Load(*address, value, length, error))
+   if (!Memory().Load(*address, value, length, error))
    {
       m_environment->FreeGuest(*address, 0);
       *address = 0;
@@ -122,7 +166,7 @@ bool cModule::ReadString(uint32_t address, std::string *value,
    for (unsigned i = 0; i < 0x00100000; ++i)
    {
       uint8_t character;
-      if (!m_cpu.Memory().Read8(address + i, &character, error))
+      if (!Memory().Read8(address + i, &character, error))
          return false;
       if (!character)
          return true;
@@ -137,8 +181,8 @@ bool cModule::CallCom(uint32_t object, unsigned slot,
 {
    uint32_t vtable, function;
    if (!object ||
-       !m_cpu.Memory().Read32(object, &vtable, error) ||
-       !m_cpu.Memory().Read32(vtable + slot * 4, &function, error))
+       !ReadPointer(object, &vtable, error) ||
+       !ReadPointer(vtable + slot * PointerSize(), &function, error))
       return false;
 
    std::vector<uint32_t> callArguments(argumentCount + 1);
@@ -166,11 +210,14 @@ bool cModule::WriteValue(uint32_t address, const sValue &value,
       if (!data)
          return false;
       allocations->push_back(data);
-      if (!m_cpu.Memory().Load(data, value.vector, 12, error))
+      if (!Memory().Load(data, value.vector, 12, error))
          return false;
    }
-   return m_cpu.Memory().Write32(address, data, error) &&
-          m_cpu.Memory().Write32(address + 4,
+   // (cMultiParm: its value -- a pointer's size -- then its type)
+   const unsigned P = PointerSize();
+   return (P == 8 ? Memory().Write64(address, data, error)
+                  : Memory().Write32(address, data, error)) &&
+          Memory().Write32(address + P,
                                  static_cast<uint32_t>(value.type), error);
 }
 
@@ -178,8 +225,8 @@ bool cModule::ReadValue(uint32_t address, sValue *value,
                         std::string *error) const
 {
    uint32_t type;
-   if (!m_cpu.Memory().Read32(address, &value->bits, error) ||
-       !m_cpu.Memory().Read32(address + 4, &type, error))
+   if (!Memory().Read32(address, &value->bits, error) ||
+       !Memory().Read32(address + PointerSize(), &type, error))
       return false;
    if (type > kValueObject)
       return Fail(error, "guest returned an invalid multiparm type");
@@ -190,9 +237,9 @@ bool cModule::ReadValue(uint32_t address, sValue *value,
    if (value->type == kValueVector)
    {
       uint32_t bits[3];
-      if (!m_cpu.Memory().Read32(value->bits, &bits[0], error) ||
-          !m_cpu.Memory().Read32(value->bits + 4, &bits[1], error) ||
-          !m_cpu.Memory().Read32(value->bits + 8, &bits[2], error))
+      if (!Memory().Read32(value->bits, &bits[0], error) ||
+          !Memory().Read32(value->bits + 4, &bits[1], error) ||
+          !Memory().Read32(value->bits + 8, &bits[2], error))
          return false;
       memcpy(value->vector, bits, sizeof(bits));
    }
@@ -231,7 +278,7 @@ bool cModule::ReceiveMessage(uint32_t script, const sMessage &message,
    allocations.push_back(replyAddress);
    std::vector<uint8_t> empty(messageSize, 0);
    uint32_t nameAddress;
-   if (!m_cpu.Memory().Load(messageAddress, &empty[0], empty.size(), error) ||
+   if (!Memory().Load(messageAddress, &empty[0], empty.size(), error) ||
        !CopyString(message.name.c_str(), &nameAddress, error))
    {
       FreeAllocations(allocations);
@@ -239,7 +286,7 @@ bool cModule::ReceiveMessage(uint32_t script, const sMessage &message,
    }
    allocations.push_back(nameAddress);
    if (!message.extension.empty() &&
-       !m_cpu.Memory().Load(messageAddress + kBaseMessageSize,
+       !Memory().Load(messageAddress + kBaseMessageSize,
                             &message.extension[0], message.extension.size(),
                             error))
    {
@@ -262,7 +309,7 @@ bool cModule::ReceiveMessage(uint32_t script, const sMessage &message,
          return false;
       }
       allocations.push_back(textAddress);
-      if (!m_cpu.Memory().Write32(messageAddress + kBaseMessageSize +
+      if (!Memory().Write32(messageAddress + kBaseMessageSize +
                                   patch.offset, textAddress, error))
       {
          FreeAllocations(allocations);
@@ -315,9 +362,9 @@ bool cModule::ReceiveMessage(uint32_t script, const sMessage &message,
       std::vector<uint8_t> buffer(patch.capacity, 0);
       if (length)
          memcpy(&buffer[0], patch.destination, length);
-      if (!m_cpu.Memory().Load(bufferAddress, &buffer[0], buffer.size(),
+      if (!Memory().Load(bufferAddress, &buffer[0], buffer.size(),
                                error) ||
-          !m_cpu.Memory().Write32(messageAddress + kBaseMessageSize +
+          !Memory().Write32(messageAddress + kBaseMessageSize +
                                   patch.offset, bufferAddress, error))
       {
          FreeAllocations(allocations);
@@ -326,17 +373,17 @@ bool cModule::ReceiveMessage(uint32_t script, const sMessage &message,
       bufferAddresses[i] = bufferAddress;
    }
 
-   bool written = m_cpu.Memory().Write32(messageAddress + 12,
+   bool written = Memory().Write32(messageAddress + 12,
                                           static_cast<uint32_t>(message.from),
                                           error) &&
-                  m_cpu.Memory().Write32(messageAddress + 16,
+                  Memory().Write32(messageAddress + 16,
                                           static_cast<uint32_t>(message.to),
                                           error) &&
-                  m_cpu.Memory().Write32(messageAddress + 20, nameAddress,
+                  Memory().Write32(messageAddress + 20, nameAddress,
                                           error) &&
-                  m_cpu.Memory().Write32(messageAddress + 24, message.time,
+                  Memory().Write32(messageAddress + 24, message.time,
                                           error) &&
-                  m_cpu.Memory().Write32(messageAddress + 28,
+                  Memory().Write32(messageAddress + 28,
                                           static_cast<uint32_t>(message.flags),
                                           error);
    for (unsigned i = 0; written && i < 3; ++i)
@@ -362,7 +409,7 @@ bool cModule::ReceiveMessage(uint32_t script, const sMessage &message,
       for (uint32_t j = 0; j < patch.capacity; ++j)
       {
          uint8_t value;
-         if (!m_cpu.Memory().Read8(bufferAddresses[i] + j, &value, error))
+         if (!Memory().Read8(bufferAddresses[i] + j, &value, error))
          {
             read = false;
             break;
@@ -394,7 +441,7 @@ bool cModule::ReadClasses(std::string *error)
    const uint32_t iterator = m_environment->AllocGuest(4, error);
    if (!iterator)
       return false;
-   if (!m_cpu.Memory().Write32(iterator, 0, error))
+   if (!Memory().Write32(iterator, 0, error))
    {
       m_environment->FreeGuest(iterator, 0);
       return false;
@@ -417,10 +464,10 @@ bool cModule::ReadClasses(std::string *error)
          return Fail(error, "guest class iteration did not terminate");
       }
       uint32_t moduleName, className, baseName, factory;
-      if (!m_cpu.Memory().Read32(descriptor, &moduleName, error) ||
-          !m_cpu.Memory().Read32(descriptor + 4, &className, error) ||
-          !m_cpu.Memory().Read32(descriptor + 8, &baseName, error) ||
-          !m_cpu.Memory().Read32(descriptor + 12, &factory, error))
+      if (!Memory().Read32(descriptor, &moduleName, error) ||
+          !Memory().Read32(descriptor + 4, &className, error) ||
+          !Memory().Read32(descriptor + 8, &baseName, error) ||
+          !Memory().Read32(descriptor + 12, &factory, error))
       {
          m_environment->FreeGuest(iterator, 0);
          return false;
@@ -458,12 +505,12 @@ bool cModule::Load(const char *path, const char *moduleName,
    m_cpu.SetHostCalls(environment);
 
    if (!m_image.Load(path, error) ||
-       !environment->Prepare(&m_image, &m_cpu.Memory(), error) ||
-       !m_cpu.Memory().Map(m_image.LoadedBase(), m_image.ImageSize(),
+       !environment->Prepare(&m_image, &Memory(), error) ||
+       !Memory().Map(m_image.LoadedBase(), m_image.ImageSize(),
                            kMemRead | kMemWrite | kMemExecute, error) ||
-       !m_cpu.Memory().Load(m_image.LoadedBase(), m_image.Data(),
+       !Memory().Load(m_image.LoadedBase(), m_image.Data(),
                             m_image.ImageSize(), error) ||
-       !m_cpu.Memory().Map(kStackBase, kStackSize,
+       !Memory().Map(kStackBase, kStackSize,
                            kMemRead | kMemWrite, error))
    {
       Unload();
@@ -487,7 +534,7 @@ bool cModule::Load(const char *path, const char *moduleName,
    uint32_t guestName = 0;
    const uint32_t moduleOut = environment->AllocGuest(4, error);
    if (!init || !moduleOut || !CopyString(moduleName, &guestName, error) ||
-       !m_cpu.Memory().Write32(moduleOut, 0, error))
+       !Memory().Write32(moduleOut, 0, error))
    {
       if (guestName) environment->FreeGuest(guestName, 0);
       if (moduleOut) environment->FreeGuest(moduleOut, 0);
@@ -504,7 +551,7 @@ bool cModule::Load(const char *path, const char *moduleName,
    };
    const bool initialized = Call(init, initArguments, 5, &result, error) &&
                             result &&
-                            m_cpu.Memory().Read32(moduleOut, &m_module, error) &&
+                            Memory().Read32(moduleOut, &m_module, error) &&
                             m_module;
    environment->FreeGuest(guestName, 0);
    environment->FreeGuest(moduleOut, 0);

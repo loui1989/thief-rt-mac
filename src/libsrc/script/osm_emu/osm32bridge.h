@@ -21,6 +21,18 @@ bool ReadStackArgument(const sCpuState &state, const cMemory &memory,
 bool ReturnStdcall(sCpuState *state, cMemory *memory, unsigned argumentBytes,
                    uint32_t result, std::string *error);
 
+// An x86-64 guest's call to a host handler (osm64env's bridge): its first
+// four arguments' XMM registers, where a float among them is (the 32-bit
+// frame the handler reads has the integer registers there instead)
+struct sWideCall
+{
+   uint32_t xmm[4];
+};
+extern sWideCall *g_wideCall;
+// a float argument's bits: from the stack, or an x64 guest's XMM register
+bool ReadFloatArgument(const sCpuState &state, const cMemory &memory,
+                       unsigned index, uint32_t *bits, std::string *error);
+
 class cGuestHeap
 {
 public:

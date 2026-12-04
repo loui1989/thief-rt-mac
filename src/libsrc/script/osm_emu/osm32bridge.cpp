@@ -43,6 +43,19 @@ bool ReadStackArgument(const sCpuState &state, const cMemory &memory,
    return memory.Read32(static_cast<uint32_t>(address), value, error);
 }
 
+sWideCall *g_wideCall = 0;
+
+bool ReadFloatArgument(const sCpuState &state, const cMemory &memory,
+                       unsigned index, uint32_t *bits, std::string *error)
+{
+   if (g_wideCall && index < 4)
+   {
+      *bits = g_wideCall->xmm[index];
+      return true;
+   }
+   return ReadStackArgument(state, memory, index, bits, error);
+}
+
 bool ReturnStdcall(sCpuState *state, cMemory *memory, unsigned argumentBytes,
                    uint32_t result, std::string *error)
 {

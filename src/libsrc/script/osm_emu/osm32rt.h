@@ -8,12 +8,15 @@
 
 #pragma pack(push, 8)
 #include <stdint.h>
+#include <memory>
 #include <string>
 #include <vector>
 #pragma pack(pop)
 
 namespace osm32
 {
+
+struct sWideModule;   // an x86-64 module's interpreter and host (osm64env)
 
 struct sGuestClass
 {
@@ -94,6 +97,12 @@ public:
    virtual uint32_t AllocatorAddress() const = 0;
    virtual uint32_t AllocGuest(uint32_t size, std::string *error) = 0;
    virtual bool FreeGuest(uint32_t address, std::string *error) = 0;
+   virtual uint32_t ReallocGuest(uint32_t address, uint32_t size, std::string *error) = 0;
+   virtual uint32_t GuestSize(uint32_t address) const = 0;
+   // the guest's pointers: 4 bytes (an x86 module) or 8 (x86-64); what the
+   // host writes to its memory (objects, vtables, the values it is given)
+   // is laid out for it
+   virtual void SetPointerSize(unsigned size) = 0;
 };
 
 class cModule
@@ -128,10 +137,19 @@ public:
       return Call(function, arguments, argumentCount, result, error);
    }
 
-   cMemory &Memory() { return m_cpu.Memory(); }
-   const cMemory &Memory() const { return m_cpu.Memory(); }
+   cMemory &Memory();
+   const cMemory &Memory() const;
+   // an x86-64 module (Nightdive's): its pointers 8 bytes
+   bool IsWide() const { return m_wide != 0; }
+   unsigned PointerSize() const { return m_wide ? 8 : 4; }
 
 private:
+   bool CallWide(uint32_t function, const uint32_t *arguments,
+                 size_t argumentCount, uint32_t *result, std::string *error);
+   bool LoadWide(const char *moduleName, iEnvironment *environment,
+                 std::string *error);
+   bool ReadPointer(uint32_t address, uint32_t *value, std::string *error) const;
+   bool WritePointer(uint32_t address, uint32_t value, std::string *error);
    bool Call(uint32_t function, const uint32_t *arguments,
              size_t argumentCount, uint32_t *result, std::string *error);
    bool CopyString(const char *value, uint32_t *address,
@@ -144,6 +162,7 @@ private:
 
    cImage m_image;
    cCpu m_cpu;
+   std::unique_ptr<sWideModule> m_wide;
    iEnvironment *m_environment;
    uint32_t m_module;
    unsigned m_callDepth;

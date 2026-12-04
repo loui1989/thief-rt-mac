@@ -30,6 +30,10 @@ public:
    virtual uint32_t AllocatorAddress() const;
    virtual uint32_t AllocGuest(uint32_t size, std::string *error);
    virtual bool FreeGuest(uint32_t address, std::string *error);
+   virtual uint32_t ReallocGuest(uint32_t address, uint32_t size, std::string *error);
+   virtual uint32_t GuestSize(uint32_t address) const;
+   virtual void SetPointerSize(unsigned size) { m_pointerSize = size; }
+   unsigned PointerSize() const { return m_pointerSize; }
 
    virtual bool Handles(uint32_t address) const;
    virtual bool Invoke(uint32_t address, sCpuState *state, cMemory *memory,
@@ -43,6 +47,17 @@ public:
    enum { kEngineInterface = 0x8000, kEngineObject = 0xc000 };
 
 protected:
+   // a pointer in guest memory: written whole (4 or 8 bytes); read (its low
+   // 32 bits: the guest's addresses are below 4 GB)
+   bool WritePointer(cMemory *memory, uint32_t address, uint32_t value,
+                     std::string *error) const;
+   bool ReadPointer(const cMemory &memory, uint32_t address, uint32_t *value,
+                    std::string *error) const
+   {
+      return memory.Read32(address, value, error);
+   }
+   unsigned m_pointerSize;
+
    bool GetScriptServiceId(uint32_t object, uint16_t *id) const;
    void *GetProxyNative(uint32_t object) const;
    uint32_t CreateInterfaceProxy(uint16_t id, void *native, std::string *error);

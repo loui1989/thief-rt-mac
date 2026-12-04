@@ -31,6 +31,11 @@ uint32_t Read32(const uint8_t *p)
           (static_cast<uint32_t>(p[3]) << 24);
 }
 
+uint64_t Read64(const uint8_t *p)
+{
+   return Read32(p) | (static_cast<uint64_t>(Read32(p + 4)) << 32);
+}
+
 void Write32(uint8_t *p, uint32_t value)
 {
    p[0] = static_cast<uint8_t>(value);
@@ -65,7 +70,11 @@ namespace osm32
 cImage::cImage()
  : m_preferredBase(0),
    m_loadedBase(0),
-   m_entryPointRva(0)
+   m_entryPointRva(0),
+   m_pe64(false),
+   m_preferredBase64(0),
+   m_base64(0),
+   m_tlsRva(0), m_tlsStart(0), m_tlsEnd(0), m_tlsZeroFill(0), m_tlsIndex(0), m_tlsCallbacks(0)
 {
 }
 
@@ -93,6 +102,9 @@ bool cImage::Load(const char *path, std::string *error)
    m_preferredBase = 0;
    m_loadedBase = 0;
    m_entryPointRva = 0;
+   m_pe64 = false;
+   m_preferredBase64 = m_base64 = 0;
+   m_tlsRva = m_tlsStart = m_tlsEnd = m_tlsZeroFill = m_tlsIndex = m_tlsCallbacks = 0;
 
    std::ifstream stream(path, std::ios::binary);
    if (!stream)
@@ -122,8 +134,9 @@ bool cImage::Load(const char *path, std::string *error)
    const uint16_t machine = Read16(coff);
    const uint16_t sectionCount = Read16(coff + 2);
    const uint16_t optionalSize = Read16(coff + 16);
-   if (machine != 0x014c)
-      return FailAt(error, "OSM is not an x86 image; machine is", machine);
+   if (machine != 0x014c && machine != 0x8664)
+      return FailAt(error, "OSM is not an x86 or x86-64 image; machine is", machine);
+   m_pe64 = machine == 0x8664;
    if (!sectionCount || sectionCount > 96)
       return Fail(error, "OSM has an invalid section count");
 
@@ -131,11 +144,17 @@ bool cImage::Load(const char *path, std::string *error)
    if (optionalSize < 96 || !FileRange(file, optionalOffset, optionalSize))
       return Fail(error, "OSM has a truncated PE32 optional header");
    const uint8_t *optional = &file[optionalOffset];
-   if (Read16(optional) != 0x010b)
-      return Fail(error, "OSM is not a PE32 image");
+   if (Read16(optional) != (m_pe64 ? 0x020b : 0x010b))
+      return Fail(error, m_pe64 ? "OSM is not a PE32+ image" : "OSM is not a PE32 image");
+   // (PE32+: the image base 8 bytes, and the directories 16 bytes on)
+   const size_t wide = m_pe64 ? 16 : 0;
+   if (optionalSize < 96 + wide)
+      return Fail(error, "OSM has a truncated optional header");
 
    m_entryPointRva = Read32(optional + 16);
-   m_preferredBase = Read32(optional + 28);
+   m_preferredBase64 = m_pe64 ? Read64(optional + 24) : Read32(optional + 28);
+   m_base64 = m_preferredBase64;
+   m_preferredBase = static_cast<uint32_t>(m_preferredBase64);
    m_loadedBase = m_preferredBase;
    const uint32_t imageSize = Read32(optional + 56);
    const uint32_t headerSize = Read32(optional + 60);
@@ -177,28 +196,35 @@ bool cImage::Load(const char *path, std::string *error)
       memcpy(&m_image[virtualAddress], &file[rawOffset], rawSize);
    }
 
-   const uint32_t directoryCount = optionalSize >= 96 ? Read32(optional + 92) : 0;
-   const uint32_t availableDirectories = optionalSize > 96
-      ? static_cast<uint32_t>((optionalSize - 96) / 8) : 0;
+   const uint32_t directoryCount = Read32(optional + 92 + wide);
+   const size_t directories = 96 + wide;
+   const uint32_t availableDirectories = optionalSize > directories
+      ? static_cast<uint32_t>((optionalSize - directories) / 8) : 0;
    const uint32_t usableDirectories = (std::min)(directoryCount, availableDirectories);
 
    uint32_t exportRva = 0, exportSize = 0;
    uint32_t importRva = 0, importSize = 0;
    uint32_t relocRva = 0, relocSize = 0;
+   uint32_t tlsRva = 0, tlsSize = 0;
    if (usableDirectories > 0)
    {
-      exportRva = Read32(optional + 96);
-      exportSize = Read32(optional + 100);
+      exportRva = Read32(optional + directories);
+      exportSize = Read32(optional + directories + 4);
    }
    if (usableDirectories > 1)
    {
-      importRva = Read32(optional + 104);
-      importSize = Read32(optional + 108);
+      importRva = Read32(optional + directories + 8);
+      importSize = Read32(optional + directories + 12);
    }
    if (usableDirectories > 5)
    {
-      relocRva = Read32(optional + 136);
-      relocSize = Read32(optional + 140);
+      relocRva = Read32(optional + directories + 40);
+      relocSize = Read32(optional + directories + 44);
+   }
+   if (usableDirectories > 9)
+   {
+      tlsRva = Read32(optional + directories + 72);
+      tlsSize = Read32(optional + directories + 76);
    }
 
    if (exportRva && !ReadExports(exportRva, exportSize, error))
@@ -206,6 +232,8 @@ bool cImage::Load(const char *path, std::string *error)
    if (importRva && !ReadImports(importRva, importSize, error))
       return false;
    if (relocRva && !ReadRelocations(relocRva, relocSize, error))
+      return false;
+   if (tlsRva && m_pe64 && !ReadTls(tlsRva, tlsSize, error))
       return false;
 
    if (error)
@@ -277,14 +305,16 @@ bool cImage::ReadImports(uint32_t rva, uint32_t size, std::string *error)
          return Fail(error, "OSM contains an invalid import descriptor");
 
       bool thunkTerminated = false;
+      const unsigned thunkSize = m_pe64 ? 8 : 4;
       for (uint32_t thunkIndex = 0; thunkIndex < 0x100000; ++thunkIndex)
       {
-         const uint32_t lookupEntry = thunkRva + thunkIndex * 4;
-         const uint32_t iatEntry = iatRva + thunkIndex * 4;
-         if (!Contains(lookupEntry, 4) || !Contains(iatEntry, 4))
+         const uint32_t lookupEntry = thunkRva + thunkIndex * thunkSize;
+         const uint32_t iatEntry = iatRva + thunkIndex * thunkSize;
+         if (!Contains(lookupEntry, thunkSize) || !Contains(iatEntry, thunkSize))
             return Fail(error, "OSM import thunk lies outside the image");
-         const uint32_t value = Read32(&m_image[lookupEntry]);
-         if (!value)
+         const uint64_t entry = m_pe64 ? Read64(&m_image[lookupEntry]) : Read32(&m_image[lookupEntry]);
+         const uint32_t value = static_cast<uint32_t>(entry);
+         if (!entry)
          {
             thunkTerminated = true;
             break;
@@ -293,7 +323,7 @@ bool cImage::ReadImports(uint32_t rva, uint32_t size, std::string *error)
          sImport item;
          item.module = module;
          item.iatRva = iatEntry;
-         item.byOrdinal = (value & 0x80000000u) != 0;
+         item.byOrdinal = m_pe64 ? (entry >> 63) != 0 : (value & 0x80000000u) != 0;
          item.ordinal = static_cast<uint16_t>(value);
          if (!item.byOrdinal)
          {
@@ -336,13 +366,14 @@ bool cImage::ReadRelocations(uint32_t rva, uint32_t size, std::string *error)
          const uint16_t type = entry >> 12;
          if (type == 0)
             continue;
-         if (type != 3)
-            return FailAt(error, "OSM uses unsupported PE32 relocation type", type);
+         if (type != 3 && !(type == 10 && m_pe64))
+            return FailAt(error, "OSM uses unsupported PE relocation type", type);
          const uint32_t fixupRva = pageRva + (entry & 0x0fff);
-         if (!Contains(fixupRva, 4))
+         if (!Contains(fixupRva, type == 10 ? 8 : 4))
             return Fail(error, "OSM relocation target lies outside the image");
          sRelocation relocation;
          relocation.rva = fixupRva;
+         relocation.wide = type == 10;
          m_relocations.push_back(relocation);
       }
       offset += blockSize;
@@ -352,7 +383,7 @@ bool cImage::ReadRelocations(uint32_t rva, uint32_t size, std::string *error)
 
 bool cImage::Relocate(uint32_t newBase, std::string *error)
 {
-   const uint32_t delta = newBase - m_loadedBase;
+   const uint64_t delta = static_cast<uint64_t>(newBase) - m_base64;
    if (!delta)
       return true;
    if (m_relocations.empty())
@@ -361,11 +392,48 @@ bool cImage::Relocate(uint32_t newBase, std::string *error)
    for (size_t i = 0; i < m_relocations.size(); ++i)
    {
       uint8_t *target = &m_image[m_relocations[i].rva];
-      Write32(target, Read32(target) + delta);
+      if (m_relocations[i].wide)
+      {
+         const uint64_t value = Read64(target) + delta;
+         Write32(target, static_cast<uint32_t>(value));
+         Write32(target + 4, static_cast<uint32_t>(value >> 32));
+      }
+      else
+         Write32(target, Read32(target) + static_cast<uint32_t>(delta));
    }
+   m_base64 = newBase;
    m_loadedBase = newBase;
+   if (m_tlsRva)
+   {
+      // (its addresses relocated with the rest: read again)
+      std::string ignored;
+      ReadTls(m_tlsRva, 40, &ignored);
+   }
    if (error)
       error->clear();
+   return true;
+}
+
+uint32_t cImage::ImageAddress(uint64_t va) const
+{
+   // (an address in the image, as it is now: its offset in it, from the
+   // base it was last relocated to, plus where it is loaded)
+   return va ? static_cast<uint32_t>(va - m_base64) + m_loadedBase : 0;
+}
+
+bool cImage::ReadTls(uint32_t rva, uint32_t size, std::string *error)
+{
+   if (!Contains(rva, 40) || (size && size < 40))
+      return Fail(error, "OSM TLS directory lies outside the image");
+   const uint8_t *tls = &m_image[rva];
+   m_tlsRva = rva;
+   m_tlsStart = ImageAddress(Read64(tls));
+   m_tlsEnd = ImageAddress(Read64(tls + 8));
+   m_tlsIndex = ImageAddress(Read64(tls + 16));
+   m_tlsCallbacks = ImageAddress(Read64(tls + 24));
+   m_tlsZeroFill = Read32(tls + 32);
+   if (m_tlsEnd < m_tlsStart)
+      return Fail(error, "OSM TLS template is invalid");
    return true;
 }
 
