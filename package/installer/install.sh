@@ -423,7 +423,7 @@ remaster_unpack() {
       -e 's/^rect_newgame .*/rect_newgame 4,5,6,7,0,1,2,3/' "$tmp/dark.cfg"
     printf '%s\r\n' "game dark" "include_user_cfg user.cfg" "dark_include_install_cfg install.cfg" \
       "trait_cache_flags 2" "fogging 1" "enhanced_sky 1" "render_weather 1" "movie_volume_factor 0.7" \
-      "inv_item_timeout 15000" "script_module_defaults gen+convict" > "$tmp/cam.cfg"
+      "inv_item_timeout 15000" > "$tmp/cam.cfg"
     printf '%s\r\n' "install_path ." "language english" "resname_base ." "load_path ." \
       "script_module_path ." "movie_path ./movies" > "$tmp/install.cfg"
     echo "$src" > "$tmp/$REM_MARK"
@@ -464,13 +464,19 @@ remaster_unpack() {
 # each: its image linked in beside it (fam/city/x.dds), and its .mtl made the size and
 # the glow. <a mod's folder>
 nd_flatten() {
-  local root="$1" m inc dir name line ts diffuse glow t base
+  local root="$1" m inc dir incdir name line ts diffuse glow t base
   [ -d "$root/fam" ] || return 0
   while IFS= read -r m; do
     line="$(grep -m1 -iE '^[[:space:]]*include[[:space:]]' "$m" 2>/dev/null)" || continue
     inc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*include[[:space:]]+"?([^"[:space:]]+)"?.*/\1/' | tr -d '\r' | tr '\\' /)"
-    dir="$(dirname "$m")"
-    [ -f "$dir/$inc" ] || continue
+    dir="$(dirname "$m")" incdir="$(dirname "$m")"
+    # (".." taken off, and a name in another case found: on a case-sensitive disk)
+    while [ "${inc#../}" != "$inc" ]; do inc="${inc#../}"; incdir="$(dirname "$incdir")"; done
+    if [ ! -f "$incdir/$inc" ]; then
+      t="$(find "$incdir" -ipath "$incdir/$inc" -print -quit 2>/dev/null)"
+      [ -n "$t" ] || continue
+      inc="${t#$incdir/}"
+    fi
     ts="" diffuse="" glow=""
     while IFS= read -r line; do
       line="${line%$'\r'}"
@@ -486,14 +492,23 @@ nd_flatten() {
             fam/*) [ -z "$diffuse" ] && diffuse="$t" ;;
           esac ;;
       esac
-    done < <(cat "$dir/$inc"; echo)
-    [ -n "$diffuse" ] && [ -f "$root/$diffuse.dds" ] || continue
+    done < <(cat "$incdir/$inc"; echo)
+    [ -n "$diffuse" ] || continue
+    if [ ! -f "$root/$diffuse.dds" ]; then
+      t="$(find "$root/fam" -ipath "$root/$diffuse.dds" -print -quit 2>/dev/null)"
+      [ -n "$t" ] || continue
+      diffuse="${t#$root/}"; diffuse="${diffuse%.*}"
+    fi
+    if [ -n "$glow" ] && [ ! -f "$root/$glow.dds" ]; then
+      t="$(find "$root/fam" -ipath "$root/$glow.dds" -print -quit 2>/dev/null)"
+      glow=""; [ -n "$t" ] && { glow="${t#$root/}"; glow="${glow%.*}"; }
+    fi
     name="$(basename "$m" .mtl)"
     # (linked: no more room taken)
     rm -f "$dir/$name.dds"
     ln "$root/$diffuse.dds" "$dir/$name.dds" 2>/dev/null || cp "$root/$diffuse.dds" "$dir/$name.dds"
     {
-      echo "// Thief RT: Nightdive's material ($inc) as an HD image beside it: $name.dds,"
+      echo "// Thief RT: Nightdive's material ($(basename "$inc")) as an HD image beside it: $name.dds,"
       echo "// their $diffuse"
       [ -n "$ts" ] && echo "$ts"
       [ -n "$glow" ] && [ -f "$root/$glow.dds" ] && echo "illum_map 1.0 $glow"
@@ -502,8 +517,9 @@ nd_flatten() {
 }
 
 # The game's scripts: Nightdive's are for their engine (64-bit Windows code); Thief RT runs
-# the original game's (32-bit), GEN.OSM, CONVICT.OSM and each mission's MISSnn.OSM -- from
-# a Thief Gold from Steam or GOG. <game folder> <a Thief Gold folder with them>
+# the original game's (32-bit): each mission's MISSnn.OSM (the game's scripts and the
+# mission's), and GEN.OSM and CONVICT.OSM (for fan missions) -- from a Thief Gold from
+# Steam or GOG. <game folder> <a Thief Gold folder with them>
 remaster_scripts() {
   local dest="$1" from="$2" f n=0
   [ -n "$from" ] && [ -d "$from" ] || return 1

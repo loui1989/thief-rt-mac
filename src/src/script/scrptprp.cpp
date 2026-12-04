@@ -36,8 +36,6 @@
 #include <tagfile.h>
 
 #include <mprintf.h>
-#include <config.h>
-#include <string.h>
 
 #include <traitman.h>
 #include <traitbas.h>
@@ -213,28 +211,6 @@ void cScriptProp::LoadModules(ITagFile* file)
          mpScriptMan->AddModule(mod);
       }
       cleanup_file(file);
-   }
-
-   // script_module_defaults (ours, cam.cfg): modules every mission has, whether
-   // it lists them or not. Thief Gold Remastered's missions list their own
-   // (miss01) and not the game's (gen, convict): its engine loads those always.
-   char list[256];
-   if (config_get_raw("script_module_defaults", list, sizeof(list)))
-   {
-      for (char* name = strtok(list, "+, \t\r\n"); name; name = strtok(NULL, "+, \t\r\n"))
-      {
-         BOOL have = FALSE;
-         cModuleSet::cIter iter;
-         for (iter = mModules.Iter(); !iter.Done(); iter.Next())
-            if (_stricmp(iter.Value().name, name) == 0)
-               have = TRUE;
-         if (!have)
-         {
-            sModule mod(name);
-            mModules.AddElem(mod);
-            mpScriptMan->AddModule(mod);
-         }
-      }
    }
 }
 
