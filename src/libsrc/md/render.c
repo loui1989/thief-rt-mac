@@ -19,6 +19,22 @@
 #include <lgd3d.h>
 // r3d/block.c: set while the ray tracer captures a model whole
 extern int r3d_rt_noclip, r3d_rt_backface;
+// (the ray tracer's inspector: an object's faces as the game tests them, for
+// the next few times it is drawn -- which it turns away, from where)
+int g_mdDebugObj = 0, g_mdDebugLeft = 0, g_mdCurrentObj = 0;
+static void md_debug_pgon(mds_pgon *p)
+{
+   if (!g_mdDebugObj || g_mdCurrentObj != g_mdDebugObj || g_mdDebugLeft <= 0)
+      return;
+   --g_mdDebugLeft;
+   {
+      const mxs_vector *v = r3_get_view_in_obj();
+      fprintf(stderr, "RT inspect: object %d model %.8s face %d (normal %d) %s: test %.3f, the camera in its space %.2f %.2f %.2f%s\n",
+              g_mdCurrentObj, mdd.model->name, (int)p->index, (int)p->norm,
+              (mdd.buff_norms[p->norm] + p->d) <= 0.0 ? "turned away" : "facing", mdd.buff_norms[p->norm] + p->d,
+              v->x, v->y, v->z, r3d_rt_noclip ? " (captured whole)" : "");
+   }
+}
 
 // These could be legitimately shared between objects recursing...
 static int         def_vcolor_tab[MD_TAB_SIZE];
@@ -726,6 +742,7 @@ void md_render_pgon(mds_pgon *p)
    float alpha=0;
 
    if (!md_pgon_valid(p)) return;
+   md_debug_pgon(p);
 
    // Bail if it isn't facing you
    // use the cached normal dot prod
@@ -840,6 +857,7 @@ void md_render_pgon_render_callback(mds_pgon *p)
    float alpha=0;
 
    if (!md_pgon_valid(p)) return;
+   md_debug_pgon(p);
 
    // Bail if it isn't facing you
    // use the cached normal dot prod

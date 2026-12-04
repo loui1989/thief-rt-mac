@@ -97,6 +97,7 @@ extern "C" int g_RenderRTCaptureVertices = 0;
 extern "C" int g_RenderRTEmissiveSprite = 0;
 extern "C" int g_RenderRTCaptureCalls = 0, g_RenderRTCaptureDropped = 0;
 extern "C" int g_RenderRTShadowOnly = 0;
+extern "C" int g_mdDebugObj, g_mdDebugLeft;   // (md render.c: an inspected object's faces logged)
 
 namespace {
 
@@ -7144,6 +7145,13 @@ void inspect_view()
          }
       }
       snprintf(what, sizeof(what), "Inspect: %s (object %u) logged", name, bestObj);
+      {
+         // its faces as the game tests them, the next few times it is drawn
+         // (thief.log: "RT inspect: object ..."), captured again for it
+         g_mdDebugObj = int(bestObj);
+         g_mdDebugLeft = 600;
+         g_objects.erase(bestObj);
+      }
    } else {
       const WorldGroup &w = g_world[bestGroup];
       auto found = g_worldTextures.find(w.textureId);

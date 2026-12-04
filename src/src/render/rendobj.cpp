@@ -130,6 +130,7 @@ extern void set_mm_sort(bool);
 #include <render_rt.h>
 EXTERN void lgd3d_render_flush(void);
 EXTERN int r3d_rt_noclip, r3d_rt_backface;
+EXTERN int g_mdCurrentObj;   // (md render.c: the object being drawn, for the inspector)
 EXTERN ObjID GetWeaponObjID(ObjID owner);   // weapon.h
 // The player's own arm, weapon and nocked arrow: drawn in front of the
 // camera, they move with it, and as shadow casters they threw the camera's
@@ -2487,7 +2488,13 @@ BOOL rendobj_core_render_object(ObjID obj, int fragment, int idx, uchar *clut,
          r3d_rt_noclip = 1;
    }
 #endif
+#ifdef DARK_RT
+   g_mdCurrentObj = obj;
+#endif
    rval = rendfunc(idx, obj, fragment, 0, clut);
+#ifdef DARK_RT
+   g_mdCurrentObj = 0;
+#endif
 #ifdef DARK_RT
    if (rt_object)
    {
