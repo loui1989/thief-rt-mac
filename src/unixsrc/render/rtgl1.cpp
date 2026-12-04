@@ -8336,6 +8336,23 @@ void RenderRTSceneEnd(void)
 {
    if (!g_active || !g_inScene)
       return;
+   {
+      // (testing: DARK_TEST_INSPECT=n -- the inspector's look at the centre
+      // of the view on the scene's nth frame, as its key does; and
+      // DARK_TEST_MD_OBJECT=id: that object's faces as the game tests them)
+      static int s_scenes = 0, s_inspectAt = -1;
+      if (s_inspectAt < 0) {
+         const char *at = getenv("DARK_TEST_INSPECT");
+         s_inspectAt = at ? atoi(at) : 0;
+         const char *obj = getenv("DARK_TEST_MD_OBJECT");
+         if (obj) {
+            g_mdDebugObj = atoi(obj);
+            g_mdDebugLeft = 2000;
+         }
+      }
+      if (s_inspectAt > 0 && ++s_scenes == s_inspectAt)
+         inspect_view();
+   }
    CaptureTimer timer;
    {
       PartTimer t(g_capParts.lights);

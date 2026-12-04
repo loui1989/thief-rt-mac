@@ -5,6 +5,8 @@
 
 // $Header: r:/t2repos/thief2/src/dark/drkrloop.c,v 1.11 2000/02/19 12:27:25 toml Exp $
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <lg.h>
 #include <loopapi.h>
 
@@ -86,6 +88,18 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
          break;
 
       case kMsgNormalFrame:
+      {
+         // (testing: DARK_TEST_TELEPORT="x y z heading" -- feet, as whereami
+         // gives them -- puts the player there a second into the game)
+         static int s_testFrames = 0;
+         const char *where = getenv("DARK_TEST_TELEPORT");
+         if (where && ++s_testFrames == 30)
+         {
+            char command[160];
+            snprintf(command, sizeof(command), "teleport %s", where);
+            CommandExecute(command);
+         }
+      }
 #ifdef DARK_RT
          // the path tracer's panel: "Skip to next mission (test)"
          if (RenderRTTakeSkipMission())
