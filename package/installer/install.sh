@@ -587,44 +587,81 @@ remaster_mods_ini() {
 
 REM_SRC="" REM_DIR="" REM_NOTE=""
 # (one unpacked before: what it came from, so a mod added since can be brought in)
-[ -n "$TG_DIR" ] && [ -f "$TG_DIR/$REM_MARK" ] && REM_DIR="$TG_DIR" && REM_SRC="$(cat "$TG_DIR/$REM_MARK")"
+[ -f "$GAMES_HOME/$REM_NAME/$REM_MARK" ] && REM_DIR="$GAMES_HOME/$REM_NAME"
+[ -n "$TG_DIR" ] && [ -f "$TG_DIR/$REM_MARK" ] && REM_DIR="$TG_DIR"
+[ -n "$REM_DIR" ] && REM_SRC="$(cat "$REM_DIR/$REM_MARK")"
 [ -n "$REM_SRC" ] && ! is_remaster "$REM_SRC" && REM_SRC=""
-[ -z "$REM_DIR" ] && [ -f "$GAMES_HOME/$REM_NAME/$REM_MARK" ] && REM_DIR="$GAMES_HOME/$REM_NAME"
 [ -z "$REM_SRC" ] && REM_SRC="$(remaster_dirs "${GAME_ROOTS[@]}" | head -1)"
+# the original game (Steam's, GOG's, a CD's: not the Remastered's folder), and the one
+# played before
+ORIG_DIR=""
+if [ -n "$TG_DIR" ] && [ ! -f "$TG_DIR/$REM_MARK" ]; then ORIG_DIR="$TG_DIR"
+else
+  ORIG_DIR="$(game_dirs "${GAME_ROOTS[@]}" | while IFS= read -r d; do
+                [ -f "$d/$REM_MARK" ] && continue
+                [ "$(game_kind "$d")" = tg ] && { echo "$d"; break; }
+              done)"
+fi
+WAS_REM=""; [ -n "$TG_DIR" ] && [ -f "$TG_DIR/$REM_MARK" ] && WAS_REM=1
 OSM_SRC=""
 [ -n "$REM_SRC$REM_DIR" ] && OSM_SRC="$(osm_source)"
-echo "remastered: src=$REM_SRC dir=$REM_DIR scripts from=$OSM_SRC" >&3
+echo "remastered: src=$REM_SRC dir=$REM_DIR original=$ORIG_DIR scripts from=$OSM_SRC" >&3
 REM_NO_SCRIPTS="
 
 Thief RT runs the original game's scripts (GEN.OSM, CONVICT.OSM and the missions' MISSnn.OSM: doors, objectives, the missions' own contraptions), and Thief Gold Remastered has only Nightdive's, made for their own engine. They come with Thief Gold from Steam or GOG: put its folder on this Mac (or GOG's installer in your Downloads), then choose File > Find Games Again in Thief RT."
-if [ -n "$REM_SRC" ] && [ -z "$REM_DIR" ]; then
+
+# which Thief Gold: the Remastered, or the original (with the HD Mod, if it is there)
+if [ -n "$REM_SRC$REM_DIR" ]; then
+  # (the Remastered can be played: the game's scripts are there, or can be brought in)
+  rem_ok=""
+  { [ -n "$REM_DIR" ] && [ -n "$(file_in "$REM_DIR" gen.osm)" ]; } && rem_ok=1
+  [ -n "$OSM_SRC" ] && rem_ok=1
+  { [ -z "$REM_DIR" ] && [ -z "$REM_SRC" ]; } && rem_ok=""
   r=""
-  if [ -z "$OSM_SRC" ]; then
+  if [ -z "$rem_ok" ]; then
     REM_NOTE="
 
-Thief Gold Remastered (Nightdive's) was found (${REM_SRC/#$HOME/$TILDE}), but it can't be played by itself yet.$REM_NO_SCRIPTS"
+Thief Gold Remastered (Nightdive's) was found (${REM_SRC:-$REM_DIR}), but it can't be played by itself yet.$REM_NO_SCRIPTS"
+    REM_NOTE="${REM_NOTE//$HOME/$TILDE}"
+    r="Original Thief Gold"
+  elif [ -z "$ORIG_DIR" ]; then
+    r="Thief Gold Remastered"
   else
-    r="$(message "Thief Gold Remastered (Nightdive's) was found too: ${REM_SRC/#$HOME/$TILDE}
+    size=""
+    [ -z "$REM_DIR" ] && size="
 
-Thief RT plays one Thief Gold. Keep the one found (${TG_DIR/#$HOME/$TILDE}), or unpack the Remastered into ${GAMES_HOME/#$HOME/$TILDE}/$REM_NAME and play that: the game with Nightdive's HD textures and models, the sound effects restored, their reworked missions and HD cutscenes (and the game's scripts from the one found)? About 5 GB; it takes a few minutes. Either can be switched to later: File > Find Games Again." "Keep the one found" "Unpack the Remastered")"
-    [ "$r" = "Unpack the Remastered" ] && r="Unpack it"
-  fi
-  if [ "$r" = "Unpack it" ]; then
-    notify "Unpacking Thief Gold Remastered... (a few minutes)"
-    if remaster_unpack "$REM_SRC" "$GAMES_HOME/$REM_NAME" && remaster_scripts "$GAMES_HOME/$REM_NAME" "$OSM_SRC"; then
-      REM_DIR="$GAMES_HOME/$REM_NAME"; TG_DIR="$REM_DIR"
+The first time, about 5 GB is unpacked into ${GAMES_HOME/#$HOME/$TILDE}/$REM_NAME (a few minutes); your Remastered is left as it is."
+    q="Two versions of Thief Gold were found. Which one do you want to play?
+
+Thief Gold Remastered (Nightdive's, ${REM_SRC:-$REM_DIR}): their HD textures and models, characters who move their mouths as they talk, the sound effects restored in full quality, their reworked missions, the HD cutscenes, and The Tarnished Mirror.
+
+The original Thief Gold (${ORIG_DIR}): the game as it was made$( [ -n "$(file_in "$ORIG_DIR" HDMOD)" ] && echo ", with the Thief Gold HD Mod" || echo "; the Thief Gold HD Mod can be added")." 
+    q="${q//$HOME/$TILDE}$size
+
+You can switch later: File > Find Games Again in Thief RT."
+    # (the default -- the last button -- the one played before; else the Remastered)
+    if [ -n "$TG_DIR" ] && [ -z "$WAS_REM" ] && [ -f "$DEST/games.conf" ]; then
+      r="$(message "$q" "Thief Gold Remastered" "Original Thief Gold")"
     else
-      message "Thief Gold Remastered could not be unpacked. (The details are in $LOG.)" >/dev/null
+      r="$(message "$q" "Original Thief Gold" "Thief Gold Remastered")"
     fi
   fi
-elif [ -n "$REM_DIR" ]; then
-  # (found before: a mod Nightdive added since, or one unpacked when it could not be; the
-  # game's scripts, if it has none)
-  [ -n "$REM_SRC" ] && remaster_unpack "$REM_SRC" "$REM_DIR" >&3 2>&1
-  [ -z "$(file_in "$REM_DIR" gen.osm)" ] && { remaster_scripts "$REM_DIR" "$OSM_SRC" || REM_NOTE="
-
-Thief Gold Remastered ($REM_DIR) has no scripts yet.$REM_NO_SCRIPTS"; }
-  [ -z "$TG_DIR" ] && TG_DIR="$REM_DIR"
+  if [ "$r" = "Thief Gold Remastered" ]; then
+    if [ -z "$REM_DIR" ] || [ -n "$REM_SRC" ]; then
+      [ -z "$REM_DIR" ] && notify "Unpacking Thief Gold Remastered... (a few minutes)"
+      dest="${REM_DIR:-$GAMES_HOME/$REM_NAME}"
+      if remaster_unpack "$REM_SRC" "$dest"; then REM_DIR="$dest"
+      elif [ -z "$REM_DIR" ]; then
+        message "Thief Gold Remastered could not be unpacked, so the original is kept. (The details are in $LOG.)" >/dev/null
+        r="Original Thief Gold"
+      fi
+    fi
+    if [ -n "$REM_DIR" ] && [ "$r" = "Thief Gold Remastered" ]; then
+      [ -z "$(file_in "$REM_DIR" gen.osm)" ] && remaster_scripts "$REM_DIR" "$OSM_SRC"
+      TG_DIR="$REM_DIR"
+    fi
+  fi
+  [ "$r" = "Original Thief Gold" ] && TG_DIR="$ORIG_DIR"
 fi
 echo "found: TG=$TG_DIR T2=$T2_DIR" >&3
 
