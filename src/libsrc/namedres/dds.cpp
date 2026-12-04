@@ -406,6 +406,17 @@ static grs_bitmap* ResDdsReadImageImpl(IStoreStream* pStream,
    if (!decoded)
       return nullptr;
 
+   // (block compression's noise in an opaque texture's alpha -- Nightdive's
+   // BC7 walls and models: 254 here and there -- taken as opaque: else the
+   // texture is a see-through one, its walls let light and the guards'
+   // sight through, its models drawn blended)
+   for (auto& pixel : pixels)
+   {
+      if (pixel.a >= 248)
+         pixel.a = 255;
+      else if (pixel.a <= 7)
+         pixel.a = 0;
+   }
    bool hasAlpha = false;
    bool hasPartialAlpha = false;
    for (const auto& pixel : pixels)
