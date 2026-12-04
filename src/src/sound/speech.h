@@ -58,4 +58,8 @@ EXTERN void SpeechUninstallEndCallback(ObjID speakerID, SpeechCallbackFn callbac
 
 EXTERN BOOL g_bSpeechDatabaseLoaded;
 
+// what an object is saying now: its schema's handle, and when it began
+// (tm_get_millisec_unrecorded); FALSE if it says nothing
+EXTERN BOOL SpeechGetPlaying(ObjID SpeakerObjID, int *pSchemaHandle, long *pStartMs);
+
 #endif // ~__SPEECH_H

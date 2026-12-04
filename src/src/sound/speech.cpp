@@ -562,6 +562,18 @@ int SpeechSpeak(ObjID SpeakerObjID, const Label *pConcept,
 }
 
 
+BOOL SpeechGetPlaying(ObjID SpeakerObjID, int *pSchemaHandle, long *pStartMs)
+{
+   sSpeech *pSpeech;
+   if (!(pSpeechProperty->Get(SpeakerObjID, &pSpeech) && (pSpeech->flags & SPEECH_SPEAKING))
+       || pSpeech->hSchemaPlay == SCH_HANDLE_NULL)
+      return FALSE;
+   *pSchemaHandle = pSpeech->hSchemaPlay;
+   *pStartMs = pSpeech->time;
+   return TRUE;
+}
+
+
 BOOL SpeechIsSpeaking(ObjID SpeakerObjID)
 {
    sSpeech *pSpeech;

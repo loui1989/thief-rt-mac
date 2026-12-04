@@ -77,6 +77,10 @@ typedef struct ModelHandle
    bool used;         // cant this be a flags field with the above, or something
    bool bitmap_direct;// bitmap model uses mhandle as its sole texture
    uchar replace_idx; // index into the replace list array
+   // Nightdive's HD mesh (mm_hd_parse): its materials' textures in texptr
+   // from hd_tex_start, one a material (none: NULL)
+   short hd_tex_start;
+   uchar hd_tex_count;
 } ModelHandle;
 
 // for each REPL model, here is the list of which TNum IDX's to replace
@@ -408,15 +412,28 @@ static void MdTextureLoad(ModelHandle *mh, char *objName)
 }
 
 
+// Nightdive's HD meshes: on unless no_hd_meshes (cam.cfg)
+static BOOL hd_meshes_on(void)
+{
+   static int on = -1;
+   if (on < 0)
+      on = !config_is_defined("no_hd_meshes");
+   return on;
+}
+
 static void MeshTextureLoad(ModelHandle *mh, char *objName)
 {
    mms_model *m = (mms_model*) IRes_Lock(mh->mhandle);
    mms_smatr *mats = mm_smatr_list(m);
    int  i, j;
    uint version = m->version;
+   mms_hd hd;
+   const BOOL hasHd = hd_meshes_on() && mm_hd_parse(m, IRes_GetSize(mh->mhandle), &hd);
 
     
-   mh->texptr = (IRes **)Malloc(m->smatrs*sizeof(*(mh->texptr)));
+   mh->hd_tex_start = -1;
+   mh->hd_tex_count = 0;
+   mh->texptr = (IRes **)Malloc((m->smatrs + (hasHd ? hd.nmats : 0))*sizeof(*(mh->texptr)));
    if (!mh->texptr)
    {
       // malloc failed
@@ -445,6 +462,24 @@ static void MeshTextureLoad(ModelHandle *mh, char *objName)
    }
    else
        Warning(("MeshTextureLoad: Model with bad version. (Obj #s)\n", objName ));
+
+   // the HD mesh's materials' textures, after the model's own (mesh/txt16:
+   // ND-newguard for "ND-newguard.psd")
+   if (hasHd && mh->texptr)
+   {
+      int k, slot = mh->numtex;
+      mh->hd_tex_start = (short)slot;
+      mh->hd_tex_count = (uchar)hd.nmats;
+      for (k = 0; k < (int)hd.nmats; ++k, ++slot)
+      {
+         char name[32];
+         mh->texptr[slot] = NULL;
+         if (mm_hd_material_count_indices(&hd, k) > 0)
+            common_texture_load(mh, MeshModelTexturesPath,
+                                (char *)mm_hd_material_name(&hd, k, name, sizeof(name)), slot, objName);
+      }
+      mh->numtex = (ushort)slot;
+   }
 
    IRes_Unlock(mh->mhandle);
 }
@@ -640,6 +675,8 @@ static void FreeTextures(ModelHandle *mh)
    Free(mh->texptr);
    mh->texptr = NULL;
    mh->numtex = 0;
+   mh->hd_tex_start = -1;
+   mh->hd_tex_count = 0;
    mh->used = FALSE;
 }
 
@@ -659,6 +696,8 @@ static void InitModelHandle(ModelHandle *mh)
    mh->used = FALSE;
    mh->bitmap_direct = FALSE;
    mh->replace_idx= 0;
+   mh->hd_tex_start = -1;
+   mh->hd_tex_count = 0;
 }
 
 static BOOL FreeModel(int idx, BOOL drop)
@@ -1661,9 +1700,36 @@ void objmodelSetupMdTextures(ObjID obj, void *model,int idx)
 
 
 
+// the HD mesh to draw, its textures and its shapes' weights (MeshHDWeights:
+// lip sync), for the next mm_render_model
+static mms_hd s_CurrentHd;
+static ulong s_CurrentHdHandles[MM_HD_MAX_MATS];
+static float s_CurrentHdWeights[MM_HD_MAX_SHAPES];
+EXTERN BOOL MeshHDWeights(ObjID obj, const mms_hd *hd, float *weights);
+
+static void SetupMeshHd(ObjID obj, mms_model *m, int idx)
+{
+   ModelHandle *mh = &g_aModelHandles[idx];
+   int k;
+   mm_hd_set_current(NULL, NULL, NULL);
+   if (mh->hd_tex_start < 0 || !mh->mhandle ||
+       !mm_hd_parse(m, IRes_GetSize(mh->mhandle), &s_CurrentHd) ||
+       s_CurrentHd.nmats != mh->hd_tex_count)
+      return;
+   for (k = 0; k < (int)s_CurrentHd.nmats; ++k)
+   {
+      IRes *res = mh->texptr[mh->hd_tex_start + k];
+      s_CurrentHdHandles[k] = res ? mm_register_texture(_objmodelGetTexture(idx, mh->hd_tex_start + k)) : 0;
+   }
+   memset(s_CurrentHdWeights, 0, sizeof(s_CurrentHdWeights));
+   mm_hd_set_current(&s_CurrentHd, s_CurrentHdHandles,
+                     MeshHDWeights(obj, &s_CurrentHd, s_CurrentHdWeights) ? s_CurrentHdWeights : NULL);
+}
+
 void objmodelSetupMeshTextures(ObjID obj, void *model, int idx)
 {
    int rep_idx=g_aModelHandles[idx].replace_idx;
+   SetupMeshHd(obj, (mms_model *)model, idx);
    char hateful_back_mapping[MAX_TEX_PER_OBJ];
    mms_model *m = (mms_model *)model;
    mms_smatr *mats;

@@ -80,6 +80,35 @@ EXTERN void mm_set_render_pipeline(ubyte pipe);
 // any.
 EXTERN void mm_render_model(mms_model *m, mms_custom_data *d, ulong flags);
 
+// Nightdive's HD meshes (Thief Gold Remastered's creatures): after a model's
+// own data, a section of their own ("PMNM") -- the HD mesh, skinned to the
+// same joints, its materials and its shape keys (the mouths' shapes for lip
+// sync). mm_hd_parse finds it in a model of <size> bytes; mm_hd_set_current
+// has the next mm_render_model draw it (once: then the model's own again).
+typedef struct _mms_hd
+{
+   const uchar *base;      // the section ("PMNM")
+   ulong nmats, njoints, nverts, nidx, nskverts, nshapes;
+   const uchar *mats;      // 56 bytes each: name[16], ..., first index, count
+   const mxs_vector *joints;  // each joint's place in the mesh's pose
+   const uchar *verts;     // 40 bytes each: pos, u v, normal, 4 joints, 4 weights
+   const char *shape_names;   // 16 bytes each
+   const float *shapes;    // [shape][shape vertex]: d pos, d normal, 2 unused
+   const ushort *idx;      // triangles
+   const ushort *shape_verts; // each shape vertex's vertex
+} mms_hd;
+
+#define MM_HD_MAX_MATS 32
+#define MM_HD_MAX_SHAPES 16
+
+EXTERN BOOL mm_hd_parse(const mms_model *m, ulong size, mms_hd *hd);
+EXTERN const char *mm_hd_material_name(const mms_hd *hd, int i, char *buf, int size);
+EXTERN int mm_hd_material_count_indices(const mms_hd *hd, int i);
+EXTERN int mm_hd_shape_named(const mms_hd *hd, const char *name);
+// handles: a texture handle (mm_register_texture) for each material; weights:
+// each shape's, or NULL
+EXTERN void mm_hd_set_current(const mms_hd *hd, const ulong *handles, const float *weights);
+
 // flags to be passed to mm_render_model()
 #define MMF_XFORM_STRETCHY_UNWEIGHTED  1
 #define MMF_INDEXED                    2

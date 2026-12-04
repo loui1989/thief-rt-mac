@@ -7,6 +7,9 @@
 #include <r3d.h>
 #include <mmd.h>
 #include <string.h>
+#include <ctype.h>
+
+void handle_light_cback(int num, r3s_point *pts, mms_uvn *uvns, mxs_vector *loc);
 // r3d/block.c: set while the ray tracer captures a model whole
 extern int r3d_rt_noclip, r3d_rt_backface;
 
@@ -481,9 +484,16 @@ void mm_set_render_pipeline(ubyte pipe)
 }
 
 
+static const mms_hd *mm_hd_current;
+static const ulong *mm_hd_current_handles;
+static const float *mm_hd_current_weights;
+static void mm_hd_render(const mms_hd *hd);
+
 void mm_render_model(mms_model *m, mms_custom_data *d, ulong flags)
 {
    void *buff;
+   const mms_hd *hd = mm_hd_current;
+   mm_hd_current = NULL;
 
    TEST_VERSION("mm_render_model", m);
 
@@ -498,13 +508,27 @@ void mm_render_model(mms_model *m, mms_custom_data *d, ulong flags)
       _mm_set_globals(m, d);
 
       // transform points per segment, as well as normals and lights
+      // (with an HD mesh too: its attachments' places)
       render_pipeline->transform(m, flags);
 
-      // sort--or not
-      render_pipeline->sort(m, flags);
+      if (hd && hd->base)
+      {
+         int i;
+         mm_hd_render(hd);
+         for (i = mmd_custom_data->num_attachments - 1; i >= 0; --i)
+            (*mmd_attachment_cback)(&mmd_buff_attach_trans[i],
+                                    &mmd_custom_data->attachment_list[i]);
+         current_smatr_id = -1;
+         mmd_tmap_mode = R3_PL_TEXTURE;
+      }
+      else
+      {
+         // sort--or not
+         render_pipeline->sort(m, flags);
 
-      // call appropriate render func
-      render_pipeline->render(m);
+         // call appropriate render func
+         render_pipeline->render(m);
+      }
    }
 
    Free(buff);
@@ -1110,4 +1134,270 @@ BOOL mm_ray_hit_detect(mms_model *model,
 
 done:
    return detect_info->result;
+}
+
+
+///// NIGHTDIVE'S HD MESHES
+//
+// After the model's own data (its weights last), a section of theirs:
+//    "PMNM", 0, materials, joints, vertices, indices, shape vertices, shapes,
+//    and 7 offsets from "PMNM": materials (56 bytes), joints (a vector each:
+//    where the joint is in the mesh's pose), vertices (40 bytes), shape names
+//    (16 bytes), shapes (32 bytes a shape vertex), indices, shape vertices.
+// The mesh's pose is the joints' rest (no turn), so a vertex goes with its
+// joint as it was from it: R (v - joint's place) + the joint's.
+
+#define HD_MAT_SIZE 56
+#define HD_VERT_SIZE 40
+
+static ulong rd32(const uchar *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((ulong)p[3] << 24); }
+
+BOOL mm_hd_parse(const mms_model *m, ulong size, mms_hd *hd)
+{
+   const uchar *start = (const uchar *)m;
+   ulong end, from, o;
+   memset(hd, 0, sizeof(*hd));
+   if (!m || (m->version != 1 && m->version != 2) || size < sizeof(*m))
+      return FALSE;
+   end = m->weight_off + m->weights * sizeof(mms_weight);
+   if (m->vert_uvn_off + m->verts * sizeof(mms_uvn) > end)
+      end = m->vert_uvn_off + m->verts * sizeof(mms_uvn);
+   if (end + 60 > size)
+      return FALSE;
+   for (from = end; from + 60 <= size && from < end + 64; ++from)
+   {
+      const uchar *p = start + from;
+      ulong h[14];
+      int k;
+      if (memcmp(p, "PMNM", 4))
+         continue;
+      for (k = 0; k < 14; ++k)
+         h[k] = rd32(p + 4 + k * 4);
+      // version 0; materials, joints, vertices, indices, shape vertices, shapes
+      if (h[0] != 0 || !h[1] || h[1] > MM_HD_MAX_MATS || !h[2] || h[2] > 255 ||
+          !h[3] || h[3] > 65535 || !h[4] || h[4] % 3 || h[6] > MM_HD_MAX_SHAPES)
+         continue;
+      o = 60;
+      if (h[7] != o) continue;   o += h[1] * HD_MAT_SIZE;
+      if (h[8] != o) continue;   o += h[2] * 12;
+      if (h[9] != o) continue;   o += h[3] * HD_VERT_SIZE;
+      if (h[10] != o) continue;  o += h[6] * 16;
+      if (h[11] != o) continue;  o += h[6] * h[5] * 32;
+      if (h[12] != o) continue;  o += h[4] * 2;
+      if (h[13] != o) continue;  o += h[5] * 2;
+      if (from + o > size)
+         continue;
+      hd->base = p;
+      hd->nmats = h[1]; hd->njoints = h[2]; hd->nverts = h[3]; hd->nidx = h[4];
+      hd->nskverts = h[5]; hd->nshapes = h[6];
+      hd->mats = p + h[7];
+      hd->joints = (const mxs_vector *)(p + h[8]);
+      hd->verts = p + h[9];
+      hd->shape_names = (const char *)(p + h[10]);
+      hd->shapes = (const float *)(p + h[11]);
+      hd->idx = (const ushort *)(p + h[12]);
+      hd->shape_verts = (const ushort *)(p + h[13]);
+      // (the triangles' vertices, and each material's, in the mesh)
+      {
+         ulong i;
+         for (i = 0; i < hd->nidx; ++i)
+            if (hd->idx[i] >= hd->nverts) { hd->base = NULL; break; }
+         for (i = 0; hd->base && i < hd->nmats; ++i)
+         {
+            ulong first = rd32(hd->mats + i * HD_MAT_SIZE + 48), count = rd32(hd->mats + i * HD_MAT_SIZE + 52);
+            if (first + count > hd->nidx) hd->base = NULL;
+         }
+         for (i = 0; hd->base && i < hd->nskverts; ++i)
+            if (hd->shape_verts[i] >= hd->nverts) hd->base = NULL;
+         for (i = 0; hd->base && i < hd->nverts; ++i)
+         {
+            const uchar *j = hd->verts + i * HD_VERT_SIZE + 32;
+            if (j[0] >= hd->njoints || j[1] >= hd->njoints || j[2] >= hd->njoints || j[3] >= hd->njoints)
+               hd->base = NULL;
+         }
+      }
+      if (hd->base)
+         return TRUE;
+   }
+   memset(hd, 0, sizeof(*hd));
+   return FALSE;
+}
+
+// a material's texture's name: "ND-newguard.psd" -> "ND-newguard"
+const char *mm_hd_material_name(const mms_hd *hd, int i, char *buf, int size)
+{
+   const char *n = (const char *)(hd->mats + i * HD_MAT_SIZE);
+   int k;
+   for (k = 0; k < 16 && k < size - 1 && n[k]; ++k)
+      buf[k] = n[k];
+   buf[k] = 0;
+   {
+      char *dot = strrchr(buf, '.');
+      if (dot)
+         *dot = 0;
+   }
+   return buf;
+}
+
+int mm_hd_material_count_indices(const mms_hd *hd, int i)
+{
+   return (int)rd32(hd->mats + i * HD_MAT_SIZE + 52);
+}
+
+int mm_hd_shape_named(const mms_hd *hd, const char *name)
+{
+   ulong i;
+   for (i = 0; i < hd->nshapes; ++i)
+      if (!strnicmp(hd->shape_names + i * 16, name, 16))
+         return (int)i;
+   return -1;
+}
+
+void mm_hd_set_current(const mms_hd *hd, const ulong *handles, const float *weights)
+{
+   mm_hd_current = hd;
+   mm_hd_current_handles = handles;
+   mm_hd_current_weights = weights;
+}
+
+static ulong hd_compact_normal(const mxs_vector *n)
+{
+   long x = (long)(n->x * 256.0f), y = (long)(n->y * 256.0f), z = (long)(n->z * 256.0f);
+   if (x > 511) x = 511; if (x < -512) x = -512;
+   if (y > 511) y = 511; if (y < -512) y = -512;
+   if (z > 511) z = 511; if (z < -512) z = -512;
+   return ((ulong)(x & 0x3FF) << 22) | ((ulong)(y & 0x3FF) << 12) | ((ulong)(z & 0x3FF) << 2);
+}
+
+static void mm_hd_render(const mms_hd *hd)
+{
+   mxs_trans joints[256];
+   mxs_vector *pos, *viewer;
+   mms_uvn *uvn;
+   uchar *points;
+   ulong i, j;
+   const ulong stride = r3d_glob.cur_stride;
+   int gouraud = mmd_rgb_lighting ? R3_PL_RGB_GOURAUD : R3_PL_GOURAUD;
+
+   for (j = 0; j < hd->njoints; ++j)
+      joint_pos_cback(mmd_model, (int)j, &joints[j]);
+
+   pos = (mxs_vector *)Malloc(hd->nverts * (sizeof(mxs_vector) * 2 + sizeof(mms_uvn)) + hd->nverts * stride);
+   if (!pos)
+      return;
+   {
+      mxs_vector *bind = pos + hd->nverts;   // (the shapes' vertices moved)
+      mxs_vector *norm = bind;               // (and then the normals)
+      uvn = (mms_uvn *)(pos + hd->nverts * 2);
+      points = (uchar *)(uvn + hd->nverts);
+
+      // the mesh's pose, its mouth shaped: the shapes' weights
+      for (i = 0; i < hd->nverts; ++i)
+      {
+         const float *v = (const float *)(hd->verts + i * HD_VERT_SIZE);
+         pos[i].x = v[0]; pos[i].y = v[1]; pos[i].z = v[2];
+      }
+      if (mm_hd_current_weights)
+      {
+         ulong k;
+         for (k = 1; k < hd->nshapes; ++k)
+         {
+            const float w = mm_hd_current_weights[k];
+            const float *d = hd->shapes + k * hd->nskverts * 8;
+            if (w == 0.0f)
+               continue;
+            for (i = 0; i < hd->nskverts; ++i, d += 8)
+            {
+               mxs_vector *p = &pos[hd->shape_verts[i]];
+               p->x += d[0] * w; p->y += d[1] * w; p->z += d[2] * w;
+            }
+         }
+      }
+
+      // skinned: each vertex with its joints (up to 4), by their weights
+      for (i = 0; i < hd->nverts; ++i)
+      {
+         const uchar *rec = hd->verts + i * HD_VERT_SIZE;
+         const float *v = (const float *)rec;
+         const uchar *jid = rec + 32, *wt = rec + 36;
+         mxs_vector out = {0, 0, 0}, n = {0, 0, 0};
+         int total = wt[0] + wt[1] + wt[2] + wt[3], k;
+         for (k = 0; k < 4; ++k)
+         {
+            const mxs_trans *t;
+            const mxs_vector *jp;
+            mxs_vector local, r, nl, nr;
+            float f;
+            if (!wt[k])
+               continue;
+            f = total ? (float)wt[k] / (float)total : 0.0f;
+            t = &joints[jid[k]];
+            jp = &hd->joints[jid[k]];
+            mx_sub_vec(&local, &pos[i], jp);
+            mx_mat_mul_vec(&r, &t->mat, &local);
+            out.x += (r.x + t->vec.x) * f; out.y += (r.y + t->vec.y) * f; out.z += (r.z + t->vec.z) * f;
+            nl.x = v[5]; nl.y = v[6]; nl.z = v[7];
+            mx_mat_mul_vec(&nr, &t->mat, &nl);
+            n.x += nr.x * f; n.y += nr.y * f; n.z += nr.z * f;
+         }
+         pos[i] = out;
+         norm[i] = n;
+         uvn[i].u = v[3];
+         uvn[i].v = v[4];
+         uvn[i].norm = hd_compact_normal(&n);
+      }
+   }
+
+   r3_start_block();
+   for (i = 0; i < hd->nverts; ++i)
+   {
+      r3s_point *p = (r3s_point *)(points + i * stride);
+      r3_transform_point(p, &pos[i]);
+      p->grp.u = uvn[i].u;
+      p->grp.v = uvn[i].v;
+   }
+   r3_end_block();
+   if (mmd_light_cback)
+      handle_light_cback((int)hd->nverts, (r3s_point *)points, uvn, pos);
+
+   // the triangles, by material (theirs wound the other way: drawn c, b, a)
+   viewer = r3_get_view_in_obj();
+   r3_start_block();
+   for (j = 0; j < hd->nmats; ++j)
+   {
+      const ulong first = rd32(hd->mats + j * HD_MAT_SIZE + 48);
+      const ulong count = rd32(hd->mats + j * HD_MAT_SIZE + 52);
+      r3s_texture texture;
+      if (!count || !mm_hd_current_handles || !mm_hd_current_handles[j])
+         continue;
+      texture = mm_resolve_texture(mm_hd_current_handles[j]);
+      r3_set_polygon_context(gouraud | R3_PL_POLYGON | mmd_tmap_mode);
+      r3_set_texture(texture);
+      for (i = first; i + 3 <= first + count; i += 3)
+      {
+         r3s_point *a = (r3s_point *)(points + hd->idx[i] * stride);
+         r3s_point *b = (r3s_point *)(points + hd->idx[i + 1] * stride);
+         r3s_point *c = (r3s_point *)(points + hd->idx[i + 2] * stride);
+         const mxs_vector *pa = &pos[hd->idx[i]], *pb = &pos[hd->idx[i + 1]], *pc = &pos[hd->idx[i + 2]];
+         mxs_vector e1, e2, n, to;
+         r3s_phandle tri[3];
+         // facing: the triangle's normal (counter-clockwise, theirs) toward the viewer
+         mx_sub_vec(&e1, pb, pa);
+         mx_sub_vec(&e2, pc, pa);
+         mx_cross_vec(&n, &e1, &e2);
+         mx_sub_vec(&to, viewer, pa);
+         if (mx_dot_vec(&n, &to) <= 0.0f)
+         {
+            if (!r3d_rt_noclip)
+               continue;
+            r3d_rt_backface = 1;
+         }
+         else
+            r3d_rt_backface = 0;
+         tri[0] = c; tri[1] = b; tri[2] = a;
+         r3_draw_poly(3, tri);
+      }
+   }
+   r3_end_block();
+   Free(pos);
 }

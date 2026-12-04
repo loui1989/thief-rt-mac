@@ -940,3 +940,144 @@ void FacePostrender()
    if (g_pMaterial)
       g_pMaterial->handle = g_nDefaultMaterial;
 }
+
+
+// Nightdive's HD meshes' mouths (lip sync). Their facepos.str has, for each
+// spoken line (its sample's name), its mouths:
+//    "!" count (5 hex), then each: mouth (1 hex), when (8 hex: 1/262144 s),
+//    and 3 values of 4 hex (not used here)
+// a mouth of theirs (their engine's): 0 closed, 1 small oh, 2 small ee, 3 big
+// oh, 4 big ee, 5 shout, 6 G, 7 H -- shaped by their meshes' shape keys, as
+// their engine maps them: MouthShape F, B, E, C, D, G, H (closed: none).
+// A mouth moves to the next over 60 ms.
+
+#include <speech.h>
+#include <timer.h>
+#include <vector>
+#include <unordered_map>
+#include <string>
+
+struct sHdMouthCue
+{
+   double when;   // seconds into the line
+   int mouth;
+};
+
+struct sHdTalk
+{
+   int hSchema;
+   bool looked;   // its sample's mouths looked for (none: none)
+   double start;  // ms (tm_get_millisec_unrecorded), its sound's delay with it
+   std::vector<sHdMouthCue> cues;
+};
+
+static std::unordered_map<ObjID, sHdTalk> g_HdTalk;
+
+static const char *g_apszHdMouthShape[8] =
+{
+   NULL, "MouthShapeF", "MouthShapeB", "MouthShapeE",
+   "MouthShapeC", "MouthShapeD", "MouthShapeG", "MouthShapeH",
+};
+
+static BOOL HdMouthCues(const char *pszSample, std::vector<sHdMouthCue> *pCues)
+{
+   pCues->clear();
+   if (!g_pFaceTalk)
+   {
+      // (bound at start, before a mod's strings: again now)
+      if (!g_pFaceTalkRes)
+         g_pFaceTalkRes = g_pResMan->Bind(kFaceFilename, RESTYPE_STRING, 0, "strings");
+      if (g_pFaceTalkRes)
+         g_pFaceTalkRes->QueryInterface(IID_IStringRes, (void **)&g_pFaceTalk);
+      if (!g_pFaceTalk)
+         return FALSE;
+   }
+   char *s = FetchMouthString(pszSample);
+   if (!s)
+      return FALSE;
+   const char *p = s;
+   while (*p == ' ' || *p == '"')
+      ++p;
+   if (*p == '!' && strlen(p + 1) >= 5)
+   {
+      ++p;
+      char count[6] = {};
+      memcpy(count, p, 5);
+      int n = (int)strtol(count, NULL, 16);
+      p += 5;
+      for (int i = 0; i < n && strlen(p) >= 21; ++i, p += 21)
+      {
+         char when[9] = {};
+         memcpy(when, p + 1, 8);
+         sHdMouthCue cue;
+         cue.mouth = (*p >= '0' && *p <= '7') ? *p - '0' : 0;
+         cue.when = (double)strtoul(when, NULL, 16) / 262144.0;
+         pCues->push_back(cue);
+      }
+   }
+   free(s);
+   return !pCues->empty();
+}
+
+extern "C" BOOL MeshHDWeights(ObjID obj, const mms_hd *hd, float *weights)
+{
+   int hSchema;
+   long startMs;
+   if (!hd->nshapes || !SpeechGetPlaying(obj, &hSchema, &startMs))
+   {
+      g_HdTalk.erase(obj);
+      return FALSE;
+   }
+
+   sHdTalk &talk = g_HdTalk[obj];
+   if (talk.hSchema != hSchema || (talk.cues.empty() && !talk.looked))
+   {
+      talk.hSchema = hSchema;
+      talk.looked = false;
+      talk.start = (double)startMs;
+      talk.cues.clear();
+      int iSFX = SchemaGetSFXFromHandle(hSchema, 0);
+      if (iSFX != SFX_NO_HND)
+      {
+         const char *pszSample = SFX_Name(iSFX);
+         const sfx_parm *pParm = SFX_Parm(iSFX);
+         if (pParm)
+            talk.start += pParm->delay;
+         if (pszSample)
+         {
+            HdMouthCues(pszSample, &talk.cues);
+            talk.looked = true;
+         }
+      }
+      if (talk.cues.empty())
+         return FALSE;
+   }
+
+   const double t = ((double)tm_get_millisec_unrecorded() - talk.start) / 1000.0;
+   int i = -1;
+   while (i + 1 < (int)talk.cues.size() && talk.cues[i + 1].when <= t)
+      ++i;
+   if (i < 0)
+      return FALSE;
+
+   // this mouth, coming in over 60 ms from the one before
+   const double fade = 0.06;
+   double in = (t - talk.cues[i].when) / fade;
+   if (in > 1.0)
+      in = 1.0;
+   BOOL any = FALSE;
+   const int mouths[2] = { talk.cues[i].mouth, i > 0 ? talk.cues[i - 1].mouth : 0 };
+   const double amounts[2] = { in, 1.0 - in };
+   for (int k = 0; k < 2; ++k)
+   {
+      if (!mouths[k] || amounts[k] <= 0.0)
+         continue;
+      const int shape = mm_hd_shape_named(hd, g_apszHdMouthShape[mouths[k]]);
+      if (shape > 0 && shape < MM_HD_MAX_SHAPES)
+      {
+         weights[shape] += (float)amounts[k];
+         any = TRUE;
+      }
+   }
+   return any;
+}
