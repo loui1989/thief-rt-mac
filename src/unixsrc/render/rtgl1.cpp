@@ -792,6 +792,16 @@ struct MatJob {
    std::atomic<int> state{0};
 };
 
+// a texture of a model's (obj/..., mesh/...), not the world's (fam/...)
+bool model_texture(const std::string &source)
+{
+   auto starts = [&source](const char *p) {
+      const size_t n = strlen(p);
+      return source.size() > n && strncasecmp(source.c_str(), p, n) == 0;
+   };
+   return starts("obj/") || starts("obj\\") || starts("mesh/") || starts("mesh\\");
+}
+
 // the job's RTGL1 name (its file, a hash of its pixels and class)
 void job_name(MatJob &j)
 {
@@ -810,6 +820,8 @@ void job_name(MatJob &j)
       h ^= 0x5c41e2b7u;   // (its maps made from its picture 4x as large)
    if (!j.glass.empty())
       h = rtmat::fnv(j.glass.data(), j.glass.size(), h ^ 0x9a55u);
+   if (model_texture(j.source))
+      h ^= 0x3c6ef372u;   // (a model's: its height map level since maps version 4)
    // (no dots: RTGL1 takes what follows the last dot for an extension and
    // drops it, and then finds none of the maps)
    snprintf(j.name, sizeof(j.name), "m_%s_%08x", rtmat::file_safe(j.source).c_str(), h);
@@ -835,7 +847,8 @@ void run_job(MatJob &j)
    }
    j.result = rtmat::prepare(g_matDir, j.name, *j.cls, j.rgba, j.w, j.h,
                              j.glowMap, j.gw, j.gh, j.illumStrength,
-                             j.glass.empty() ? nullptr : &j.glass, j.glw, j.glh);
+                             j.glass.empty() ? nullptr : &j.glass, j.glw, j.glh,
+                             model_texture(j.source));
    if (j.glNormal) {
       // (the OpenGL renderer wants only the normal map)
       if (j.result.none || !rtmat::read_png(g_matDir + "/" + j.name + "_n.png", j.normal, j.nw, j.nh))
@@ -1996,6 +2009,13 @@ struct CapturedPrim {
 struct CachedObject {
    std::vector<CapturedPrim> prims;
    uint64_t hash = 0;
+   // which of its faces the game drew turned toward the camera when it was
+   // last made ready (front_hash): its faces turned away are given as their
+   // texture's look seen from the front, or only cast shadows (a face never
+   // seen from the front, the one of two back to back turned away) -- that
+   // decided from where the camera was then, so a capture the same in shape
+   // but with other faces toward the camera is made ready anew
+   uint64_t frontHash = 0;
    uint32_t frame = 0;
    int unchanged = 0;
    bool posed = false;
@@ -2358,10 +2378,26 @@ void steady_faces(CachedObject &c, const float *pose = nullptr)
    // a fixed order: by corners, then by facing
    const float ref[3] = {0.267f, 0.535f, 0.802f};
    auto facing = [&ref](const Tri &t) { return t.n[0] * ref[0] + t.n[1] * ref[1] + t.n[2] * ref[2]; };
+   // (two faces on the same corners turned the same way -- a model with a
+   // part twice over, mapped two ways: a Remastered door's slab -- by their
+   // mapping, not by the hair between their facings: that tipped one way or
+   // the other each frame as the door swung, the one seen and the one only
+   // casting shadows changed places, and the door flickered and juddered)
+   auto uvMid = [](const Tri &t) {
+      const RgPrimitiveVertex *v = &t.from->verts[t.at];
+      return std::array<float, 2>{v[0].texCoord[0] + v[1].texCoord[0] + v[2].texCoord[0],
+                                  v[0].texCoord[1] + v[1].texCoord[1] + v[2].texCoord[1]};
+   };
    std::sort(tris.begin(), tris.end(), [&](const Tri &x, const Tri &y) {
       if (x.key != y.key)
          return x.key < y.key;
-      return facing(x) > facing(y);
+      const float fx = facing(x), fy = facing(y);
+      if ((fx >= 0) != (fy >= 0))
+         return fx >= 0;   // (turned toward the fixed direction first)
+      const auto ux = uvMid(x), uy = uvMid(y);
+      if (ux != uy)
+         return ux < uy;
+      return fx > fy;
    });
    // the same corners again: a coincident face; facing the other way, it is
    // the back of a two-sided part and only casts shadows
@@ -2605,6 +2641,18 @@ uint64_t hash_prims_unordered(const std::vector<CapturedPrim> &prims)
    return sum ^ (x << 1);
 }
 
+// The faces of a capture the game drew turned toward the camera (see
+// CachedObject::frontHash).
+uint64_t front_hash(const std::vector<CapturedPrim> &prims)
+{
+   static std::vector<CapturedPrim> front;
+   front.clear();
+   for (const CapturedPrim &p : prims)
+      if (!(p.flags & RG_MESH_PRIMITIVE_SHADOW_ONLY) && !p.sprite)
+         front.push_back(p);
+   return hash_prims_unordered(front);
+}
+
 float g_uploadHighlight = 0.0f;   // upload_captured: the model being given is the highlit one
 }   // namespace
 extern "C" int highlit_obj;                 // objlight.c: the object in reach (ObjID)
@@ -2818,6 +2866,49 @@ void match_faces(CapturedPrim &p, const CapturedPrim &q)
             slot[i] = best;
          }
       }
+   // The rest, in a small part (a door's slab, a lever): the nearest face
+   // left, by where it is and how it is mapped together. A model's vertices
+   // come back from the screen, its texture coordinates with them, so a
+   // moving one's mapping was a hair off each frame (0.787, then 0.788): the
+   // keys above missed, and a swinging door's slab was given in another
+   // order every frame -- the path tracer saw its faces leap about, its
+   // motion was nonsense, and the door juddered as it opened.
+   if (matched < np && np * nq <= 65536) {
+      std::vector<std::array<float, 2>> qUv(nq);
+      for (size_t j = 0; j < nq; ++j) {
+         const RgPrimitiveVertex *v = &q.verts[j * 3];
+         for (int k = 0; k < 2; ++k)
+            qUv[j][k] = (v[0].texCoord[k] + v[1].texCoord[k] + v[2].texCoord[k]) / 3.0f;
+      }
+      for (size_t i = 0; i < np; ++i) {
+         if (slot[i] >= 0)
+            continue;
+         const RgPrimitiveVertex *v = &p.verts[i * 3];
+         float m[3], uv[2];
+         for (int k = 0; k < 3; ++k)
+            m[k] = (v[0].position[k] + v[1].position[k] + v[2].position[k]) / 3.0f;
+         for (int k = 0; k < 2; ++k)
+            uv[k] = (v[0].texCoord[k] + v[1].texCoord[k] + v[2].texCoord[k]) / 3.0f;
+         int32_t best = -1;
+         float bestD = 0.3f * 0.3f;   // (no further than a frame's move could take it)
+         for (size_t j = 0; j < nq; ++j) {
+            if (taken[j])
+               continue;
+            const float dx = qMid[j][0] - m[0], dy = qMid[j][1] - m[1], dz = qMid[j][2] - m[2];
+            const float du = qUv[j][0] - uv[0], dv = qUv[j][1] - uv[1];
+            const float d = dx * dx + dy * dy + dz * dz + du * du + dv * dv;
+            if (d < bestD) {
+               bestD = d;
+               best = int32_t(j);
+            }
+         }
+         if (best >= 0) {
+            taken[size_t(best)] = 1;
+            slot[i] = best;
+            ++matched;
+         }
+      }
+   }
    std::vector<int32_t> from(nq, -1);
    for (size_t i = 0; i < np; ++i)
       if (slot[i] >= 0)
@@ -3262,6 +3353,56 @@ void upload_objects()
          }
          c.fresh = c.steadied = false;
          c.splitValid = false;
+      }
+      // (testing: DARK_TEST_WATCH=id -- that model as it is given, frame by
+      // frame: captured this frame or kept, where, where the game has it, its
+      // primitives, and its faces that jumped from last frame's -- the motion
+      // the path tracer is told of)
+      static const uint32_t s_watch = getenv("DARK_TEST_WATCH") ? uint32_t(atoi(getenv("DARK_TEST_WATCH"))) : 0u;
+      if (s_watch != 0 && obj == s_watch) {
+         static std::vector<CapturedPrim> s_last;
+         float pose[6] = {};
+         RenderRTGameObjectPose(obj, pose);
+         std::string prims;
+         size_t jumped = 0, faces = 0;
+         for (size_t i = 0; i < c.prims.size(); ++i) {
+            const CapturedPrim &p = c.prims[i];
+            char b[48];
+            snprintf(b, sizeof(b), " %zu%s", p.verts.size() / 3, (p.flags & RG_MESH_PRIMITIVE_SHADOW_ONLY) ? "s" : "");
+            prims += b;
+            const size_t jumpedBefore = jumped;
+            if (i < s_last.size() && s_last[i].verts.size() == p.verts.size())
+               for (size_t t = 0; t + 2 < p.verts.size(); t += 3) {
+                  float d = 0;
+                  for (int k = 0; k < 3; ++k) {
+                     float m = 0;
+                     for (int q = 0; q < 3; ++q)
+                        m += p.verts[t + q].position[k] - s_last[i].verts[t + q].position[k];
+                     d += (m / 3) * (m / 3);
+                  }
+                  ++faces;
+                  jumped += d > 0.08f * 0.08f;
+                  // (the first few: where it is, and where that place's face was)
+                  static int s_shown = 0;
+                  if (d > 0.08f * 0.08f && s_shown < 60) {
+                     ++s_shown;
+                     const RgPrimitiveVertex *v = &p.verts[t], *w = &s_last[i].verts[t];
+                     fprintf(stderr, "RT watch: prim %zu face %zu (%.3f %.3f %.3f | %.3f %.3f) was (%.3f %.3f %.3f | %.3f %.3f)\n",
+                             i, t / 3, v[0].position[0], v[0].position[1], v[0].position[2], v[0].texCoord[0],
+                             v[0].texCoord[1], w[0].position[0], w[0].position[1], w[0].position[2], w[0].texCoord[0],
+                             w[0].texCoord[1]);
+                  }
+               }
+            if (jumped != jumpedBefore) {
+               char jb[32];
+               snprintf(jb, sizeof(jb), "(%zu jumped)", jumped - jumpedBefore);
+               prims += jb;
+            }
+         }
+         fprintf(stderr, "RT watch %u: frame %u, %s, centre (%.3f %.3f %.3f), game (%.2f %.2f %.2f %d), "
+                 "prims%s, %zu of %zu faces jumped 8 cm+\n", obj, g_frameNumber, wasFresh ? "captured" : "kept",
+                 c.center[0], c.center[1], c.center[2], pose[0], pose[1], pose[2], int(pose[5]), prims.c_str(), jumped, faces);
+         s_last = c.prims;
       }
       g_uploadHighlight = (highlit_obj != 0 && uint32_t(highlit_obj) == obj)
                              ? std::clamp(objlight_highlight_level, 0.0f, 1.0f) * 0.7f
@@ -9693,7 +9834,14 @@ void RenderRTObjectEnd(void)
                     newOnes, goneOnes, first, describe(g_currentCapture).c_str(), describe(c.prims).c_str());
          }
       }
-      if (!sprites && same && c.settled && c.whole && g_cfg.steadyFaces) {
+      // (the same shape, but other faces toward the camera than when it was
+      // made ready -- seen from the other side now: made ready anew; a
+      // transformer first captured from behind kept its front face as a
+      // back one, only casting shadows, seen from in front)
+      const uint64_t frontNow = front_hash(g_currentCapture);
+      static const bool s_noTurn = getenv("DARK_TEST_NO_REFRONT") != nullptr;   // (testing: as before)
+      const bool turned = frontNow != c.frontHash && !s_noTurn;
+      if (!sprites && same && !turned && c.settled && c.whole && g_cfg.steadyFaces) {
          ++c.unchanged;
          c.frame = g_frameNumber;
          c.posed = RenderRTGameObjectPose(obj, c.pose) != 0;
@@ -9713,6 +9861,7 @@ void RenderRTObjectEnd(void)
       c.settled = false;
       c.unchanged = same ? c.unchanged + 1 : 0;
       c.hash = h;
+      c.frontHash = frontNow;
       // what was given last time becomes the one this capture is matched
       // to, swapped, not copied (a moving character's every vertex was
       // copied every frame); unless it was never given

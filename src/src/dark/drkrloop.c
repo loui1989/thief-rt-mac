@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <lg.h>
 #include <loopapi.h>
 
@@ -37,6 +38,7 @@
 #ifdef DARK_RT
 #include <render_rt.h>
 #endif
+#include <doorphys.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
 
@@ -90,14 +92,50 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
       case kMsgNormalFrame:
       {
          // (testing: DARK_TEST_TELEPORT="x y z heading" -- feet, as whereami
-         // gives them -- puts the player there a second into the game)
+         // gives them -- puts the player there a second into the game; or
+         // "frame:x y z heading;frame:x y z heading..." at those frames)
          static int s_testFrames = 0;
          const char *where = getenv("DARK_TEST_TELEPORT");
-         if (where && ++s_testFrames == 30)
+         ++s_testFrames;
+         if (where)
          {
-            char command[160];
-            snprintf(command, sizeof(command), "teleport %s", where);
-            CommandExecute(command);
+            const char *p = where;
+            while (*p)
+            {
+               char command[160];
+               int at = 30, n = 0;
+               const char *end = strchr(p, ';');
+               size_t len = end ? (size_t)(end - p) : strlen(p);
+               char part[128];
+               if (len >= sizeof(part)) len = sizeof(part) - 1;
+               memcpy(part, p, len);
+               part[len] = 0;
+               if (strchr(part, ':') && sscanf(part, "%d:%n", &at, &n) == 1)
+                  memmove(part, part + n, strlen(part + n) + 1);
+               if (at == s_testFrames)
+               {
+                  snprintf(command, sizeof(command), "teleport %s", part);
+                  CommandExecute(command);
+               }
+               p += len;
+               if (*p == ';') ++p;
+            }
+         }
+         // (and DARK_TEST_DOOR="frame:door;frame:door...": that door made to
+         // open, or to close if it is open, as a frob does)
+         where = getenv("DARK_TEST_DOOR");
+         if (where)
+         {
+            const char *p = where;
+            while (*p)
+            {
+               int at = 0, door = 0;
+               if (sscanf(p, "%d:%d", &at, &door) == 2 && at == s_testFrames && IsDoor(door))
+                  DoorPhysActivate(door, GetDoorStatus(door) == kDoorClosed ? DOORPHYS_OPEN : DOORPHYS_CLOSE);
+               p = strchr(p, ';');
+               if (!p) break;
+               ++p;
+            }
          }
       }
 #ifdef DARK_RT

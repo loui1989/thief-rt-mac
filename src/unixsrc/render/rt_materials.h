@@ -772,7 +772,8 @@ inline bool maps_made(const std::string &dir, const std::string &name, const Cla
 inline Result prepare(const std::string &dir, const std::string &name, const Class &c,
                       const uint8_t *rgba, int w, int h,
                       const std::vector<uint8_t> *glowMap, int gw, int gh, float glowStrength,
-                      const std::vector<uint8_t> *glass = nullptr, int glw = 0, int glh = 0)
+                      const std::vector<uint8_t> *glass = nullptr, int glw = 0, int glh = 0,
+                      bool flatHeight = false)
 {
    Result res;
    res.none = c.none;
@@ -951,7 +952,13 @@ inline Result prepare(const std::string &dir, const std::string &name, const Cla
             hi = std::max(hi, v);
          }
          const float span = std::max(hi - lo, 1e-3f);
-         const float depth = std::clamp(c.bump / 1.2f, 0.0f, 1.0f);
+         // A model's (flatHeight): level all over. Its texture is an atlas of
+         // parts cut out on a plain ground (stones on grey mortar), and its
+         // faces meet the ground at their edges; parallax shifted what they
+         // showed off the part, onto the ground -- grey rims round the stones
+         // set in walls, the stones sunk in with gaps round them, seams
+         // between faces. (The world's textures tile, and keep it.)
+         const float depth = flatHeight ? 0.0f : std::clamp(c.bump / 1.2f, 0.0f, 1.0f);
          std::vector<uint8_t> g(N);
          for (size_t i = 0; i < N; ++i)
             g[i] = uint8_t(std::clamp((1.0f - depth * (1.0f - (hg[i] - lo) / span)) * 255.0f + 0.5f, 0.0f, 255.0f));
