@@ -63,7 +63,8 @@ const char *const kKernelImports[] = {
    "InterlockedIncrement", "LeaveCriticalSection",
    "MultiByteToWideChar", "OutputDebugStringA", "SetHandleCount",
    "SetLastError", "SetStdHandle", "SetThreadPriority", "TlsAlloc",
-   "TlsFree", "TlsGetValue", "TlsSetValue", "WideCharToMultiByte"
+   "TlsFree", "TlsGetValue", "TlsSetValue", "WideCharToMultiByte",
+   "CreateSemaphoreA", "CreateSemaphoreW", "ReleaseSemaphore", "WaitForSingleObject"
 };
 
 } // namespace

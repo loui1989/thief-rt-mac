@@ -379,6 +379,237 @@ Unpack it into ${GAMES_HOME/#$HOME/$TILDE}/$name, to play it from there? It take
     fi
   done < <(find "$DOWNLOADS" -maxdepth 1 -type f -iname 'setup_thief*.exe' 2>/dev/null | sort)
 fi
+
+# --- Nightdive's Thief Gold Remastered --------------------------------------------------
+# A Windows game (Nightdive's own engine), but with the game's files inside: thief.kpf, a
+# zip of all of Thief Gold's, and Nightdive's additions as mods (also zips): mods/t1rsfx
+# (the sound effects restored), mods/thiefee (their HD textures and models), mods/t1fixed
+# (their reworked missions), and The Tarnished Mirror (a new campaign, fms/thief-ttm with
+# its HD textures in mods/ttm_hd). Unpacked into ~/Games/Thief Gold Remastered: a Thief
+# Gold folder like any other, with Nightdive's settings (base.kpf's defaults/), their
+# cutscenes (movies/*.webm), and their additions as Thief RT's mods.
+REM_NAME="Thief Gold Remastered"
+REM_MARK=".thief-rt-remastered"   # (in the folder unpacked: where it came from)
+is_remaster() { [ -n "$(file_in "$1" thief.kpf)" ] && [ -n "$(file_in "$1" base.kpf)" ]; }
+remaster_dirs() {
+  local r
+  for r in "$@"; do
+    [ -d "$r" ] || continue
+    find "$r" -maxdepth 6 \( -name '.Trash' -o -name 'Thief RT' -o -name '*.photoslibrary' -o -name 'FMs' \
+      -o -name 'node_modules' -o -name '.git' -o -path '*/drive_c/windows' \) -prune -o -type f -iname thief.kpf -print 2>>"$LOG"
+  done | while IFS= read -r f; do d="$(dirname "$f")"; is_remaster "$d" && echo "$d"; done | awk '!seen[$0]++'
+}
+# the remaster's files into a game folder: <remaster's folder> <game folder> (made here,
+# or brought up to date: a mod already unpacked is left)
+remaster_unpack() {
+  local src="$1" dest="$2" tmp k m n
+  mkdir -p "$GAMES_HOME" || return 1
+  if [ ! -f "$dest/$REM_MARK" ]; then
+    [ -e "$dest" ] && return 1
+    tmp="$(mktemp -d "$GAMES_HOME/.thiefrt-remaster.XXXXXX")" || return 1
+    unzip -q -o "$(file_in "$src" thief.kpf)" -d "$tmp" >&3 2>&1 || { rm -rf "$tmp"; return 1; }
+    # Nightdive's settings for the game: its key bindings and the game's own (dark.cfg:
+    # Thief Gold's, with larger object limits for the reworked missions)
+    unzip -q -o -j "$(file_in "$src" base.kpf)" defaults/dark.cfg defaults/dark.bnd defaults/default.bnd \
+      defaults/menus.cfg defaults/user.cfg -d "$tmp" >&3 2>&1
+    # (and their localization: the "$Key" texts of their additions, the reworked
+    # missions' hints and The Tarnished Mirror's names)
+    unzip -q -o -j "$(file_in "$src" base.kpf)" 'localization/*' -d "$tmp/localization" >&3 2>&1
+    if [ ! -f "$tmp/dark.cfg" ] || [ -z "$(file_in "$tmp" miss1.mis)" ]; then rm -rf "$tmp"; return 1; fi
+    chmod -R u+w "$tmp" 2>>"$LOG"
+    # (Nightdive's menus are their own, the game's are Thief Gold's: its screens' layouts)
+    sed -i '' -e 's/^rect_loading .*/rect_loading 3,4,0,2,1/' -e 's/^rect_newgame .*/rect_newgame 4,5,6,7,0,1,2,3/' \
+      "$tmp/dark.cfg" 2>/dev/null || sed -i -e 's/^rect_loading .*/rect_loading 3,4,0,2,1/' \
+      -e 's/^rect_newgame .*/rect_newgame 4,5,6,7,0,1,2,3/' "$tmp/dark.cfg"
+    printf '%s\r\n' "game dark" "include_user_cfg user.cfg" "dark_include_install_cfg install.cfg" \
+      "trait_cache_flags 2" "fogging 1" "enhanced_sky 1" "render_weather 1" "movie_volume_factor 0.7" \
+      "inv_item_timeout 15000" "script_module_defaults gen+convict" > "$tmp/cam.cfg"
+    printf '%s\r\n' "install_path ." "language english" "resname_base ." "load_path ." \
+      "script_module_path ." "movie_path ./movies" > "$tmp/install.cfg"
+    echo "$src" > "$tmp/$REM_MARK"
+    mv "$tmp" "$dest" || { rm -rf "$tmp"; return 1; }
+  fi
+  # the cutscenes (Nightdive's, remade in HD: the game finds B01.webm for B01.avi), in
+  # English (the Chinese ones are their own files)
+  if [ ! -d "$dest/movies" ] && [ -d "$src/movies" ]; then
+    mkdir -p "$dest/movies.new"
+    for m in "$src/movies"/*.webm; do
+      [ -f "$m" ] || continue
+      n="$(basename "$m")"
+      case "$n" in *_zh-*|Atari.webm|Kex.webm|NightDive.webm) continue ;; esac
+      cp "$m" "$dest/movies.new/$n" 2>>"$LOG"
+    done
+    mv "$dest/movies.new" "$dest/movies"
+  fi
+  # the mods
+  mkdir -p "$dest/mods"
+  for k in t1rsfx thiefee t1fixed; do
+    m="$(file_in "$src/mods" "$k.kpf")"
+    [ -n "$m" ] && [ ! -d "$dest/mods/$k" ] || continue
+    rm -rf "$dest/mods/$k.new"
+    if unzip -q -o "$m" -d "$dest/mods/$k.new" >&3 2>&1; then
+      nd_flatten "$dest/mods/$k.new"
+      nd_scripts "$dest/mods/$k.new"
+      nd_models "$dest/mods/$k.new"
+      mv "$dest/mods/$k.new" "$dest/mods/$k"
+    else rm -rf "$dest/mods/$k.new"; fi
+  done
+  remaster_mods_ini "$dest"
+  return 0
+}
+# Nightdive's world textures as Thief RT reads HD textures: an image beside the original's
+# name. Theirs are materials -- fam/city/x.mtl: "include ../_ND/city/x.inc", which draws
+# fam/_ND/city/x.dds (and its _s shine and _e glow over it) -- and Thief RT reads an
+# image and its .mtl (the size it is laid at, a glow map), not a material's passes. So
+# each: its image linked in beside it (fam/city/x.dds), and its .mtl made the size and
+# the glow. <a mod's folder>
+nd_flatten() {
+  local root="$1" m inc dir name line ts diffuse glow t base
+  [ -d "$root/fam" ] || return 0
+  while IFS= read -r m; do
+    line="$(grep -m1 -iE '^[[:space:]]*include[[:space:]]' "$m" 2>/dev/null)" || continue
+    inc="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*include[[:space:]]+"?([^"[:space:]]+)"?.*/\1/' | tr -d '\r' | tr '\\' /)"
+    dir="$(dirname "$m")"
+    [ -f "$dir/$inc" ] || continue
+    ts="" diffuse="" glow=""
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      case "$line" in
+        *terrain_scale*) [ -z "$ts" ] && ts="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*//')" ;;
+        *texture*)
+          t="$(printf '%s' "$line" | sed -nE 's/^[[:space:]]*texture[[:space:]]+"?([^"[:space:]]+)"?.*/\1/p' | tr '\\' /)"
+          [ -n "$t" ] || continue
+          base="$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"
+          case "$base" in
+            fam/*_s) ;;
+            fam/*_e) [ -z "$glow" ] && glow="$t" ;;
+            fam/*) [ -z "$diffuse" ] && diffuse="$t" ;;
+          esac ;;
+      esac
+    done < <(cat "$dir/$inc"; echo)
+    [ -n "$diffuse" ] && [ -f "$root/$diffuse.dds" ] || continue
+    name="$(basename "$m" .mtl)"
+    # (linked: no more room taken)
+    rm -f "$dir/$name.dds"
+    ln "$root/$diffuse.dds" "$dir/$name.dds" 2>/dev/null || cp "$root/$diffuse.dds" "$dir/$name.dds"
+    {
+      echo "// Thief RT: Nightdive's material ($inc) as an HD image beside it: $name.dds,"
+      echo "// their $diffuse"
+      [ -n "$ts" ] && echo "$ts"
+      [ -n "$glow" ] && [ -f "$root/$glow.dds" ] && echo "illum_map 1.0 $glow"
+    } > "$m"
+  done < <(find "$root/fam" -mindepth 2 -maxdepth 2 -iname '*.mtl' ! -ipath '*/fam/_nd/*' 2>/dev/null)
+}
+
+# The game's scripts: Nightdive's are for their engine (64-bit Windows code); Thief RT runs
+# the original game's (32-bit), GEN.OSM, CONVICT.OSM and each mission's MISSnn.OSM -- from
+# a Thief Gold from Steam or GOG. <game folder> <a Thief Gold folder with them>
+remaster_scripts() {
+  local dest="$1" from="$2" f n=0
+  [ -n "$from" ] && [ -d "$from" ] || return 1
+  for f in "$from"/*; do
+    case "$(basename "$f" | tr '[:upper:]' '[:lower:]')" in
+      gen.osm|convict.osm|miss[0-9][0-9].osm) cp "$f" "$dest/$(basename "$f" | tr '[:upper:]' '[:lower:]')" 2>>"$LOG" && n=$((n+1)) ;;
+    esac
+  done
+  [ "$n" -gt 2 ]
+}
+# a Thief Gold folder (not a remaster's) with the game's scripts: the one found, else any
+osm_source() {
+  local d
+  { [ -n "$TG_DIR" ] && echo "$TG_DIR"; game_dirs "${GAME_ROOTS[@]}"; } | while IFS= read -r d; do
+    [ -f "$d/$REM_MARK" ] && continue
+    [ "$(game_kind "$d")" = tg ] && [ -n "$(file_in "$d" gen.osm)" ] && [ -n "$(file_in "$d" convict.osm)" ] && { echo "$d"; break; }
+  done
+}
+
+# Nightdive's Squirrel scripts for the HD mod (thiefee: its menus, cursor, lip sync,
+# player and the decorations' placing) are made for their engine, and kept out: put
+# aside as sq_scripts.nightdive. Its decorations -- objects added to the missions --
+# are placed by Thief RT itself, from their lists: moved to decorations/. (The reworked
+# missions' scripts, t1fixed's, are the game's kind, and run.) <a mod's folder>
+nd_scripts() {
+  local root="$1" sq
+  sq="$(file_in "$root" sq_scripts)"
+  [ -n "$sq" ] && [ -n "$(file_in "$sq" libs)" ] || return 0
+  [ -d "$sq/content/decorations" ] && mv "$sq/content/decorations" "$root/decorations"
+  mv "$sq" "$root/sq_scripts.nightdive"
+}
+
+# Models in Nightdive's own newer format (LGMD version 6: a handful -- a water pump, a
+# transformer, plants) are taken out, so the game's own are drawn instead. <a folder>
+nd_models() {
+  local f
+  while IFS= read -r f; do
+    [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = 4c474d4406000000 ] && rm -f "$f"
+  done < <(find "$1" -maxdepth 2 -iname '*.bin' \( -ipath '*/obj/*' -o -ipath '*/mesh/*' \) 2>/dev/null)
+}
+
+# cam_mod.ini for the remaster's mods: those unpacked, in Nightdive's order
+remaster_mods_ini() {
+  local dest="$1" list="" fm="" k
+  for k in t1rsfx thiefee t1fixed; do
+    [ -d "$dest/mods/$k" ] || continue
+    list="${list:+$list+}mods/$k"
+    # (in fan missions not the reworked missions: their own gamesys and objects)
+    [ "$k" != t1fixed ] && fm="${fm:+$fm+}mods/$k"
+  done
+  {
+    echo "; Thief RT: Nightdive's additions from Thief Gold Remastered, as mods (searched"
+    echo "; before the game's own files, the first first):"
+    echo ";   mods/t1rsfx    the sound effects, restored in full quality"
+    echo ";   mods/thiefee   their HD textures and models, new and touched-up objects"
+    echo ";   mods/t1fixed   their reworked missions (fixes, weather, more detail)"
+    echo "; To play without one, take it out of the line."
+    echo "mod_path $list"
+    echo
+    echo "; in fan missions: the sounds and the HD textures (a fan mission's own files still come"
+    echo "; first). Replace this line with mod_path_skip_fm to keep fan missions as they were made."
+    echo "fm_mod_path $fm"
+  } > "$dest/cam_mod.ini.new" && mv "$dest/cam_mod.ini.new" "$dest/cam_mod.ini"
+}
+
+REM_SRC="" REM_DIR="" REM_NOTE=""
+# (one unpacked before: what it came from, so a mod added since can be brought in)
+[ -n "$TG_DIR" ] && [ -f "$TG_DIR/$REM_MARK" ] && REM_DIR="$TG_DIR" && REM_SRC="$(cat "$TG_DIR/$REM_MARK")"
+[ -n "$REM_SRC" ] && ! is_remaster "$REM_SRC" && REM_SRC=""
+[ -z "$REM_DIR" ] && [ -f "$GAMES_HOME/$REM_NAME/$REM_MARK" ] && REM_DIR="$GAMES_HOME/$REM_NAME"
+[ -z "$REM_SRC" ] && REM_SRC="$(remaster_dirs "${GAME_ROOTS[@]}" | head -1)"
+OSM_SRC=""
+[ -n "$REM_SRC$REM_DIR" ] && OSM_SRC="$(osm_source)"
+echo "remastered: src=$REM_SRC dir=$REM_DIR scripts from=$OSM_SRC" >&3
+REM_NO_SCRIPTS="
+
+Thief RT runs the original game's scripts (GEN.OSM, CONVICT.OSM and the missions' MISSnn.OSM: doors, objectives, the missions' own contraptions), and Thief Gold Remastered has only Nightdive's, made for their own engine. They come with Thief Gold from Steam or GOG: put its folder on this Mac (or GOG's installer in your Downloads), then choose File > Find Games Again in Thief RT."
+if [ -n "$REM_SRC" ] && [ -z "$REM_DIR" ]; then
+  r=""
+  if [ -z "$OSM_SRC" ]; then
+    REM_NOTE="
+
+Thief Gold Remastered (Nightdive's) was found (${REM_SRC/#$HOME/$TILDE}), but it can't be played by itself yet.$REM_NO_SCRIPTS"
+  else
+    r="$(message "Thief Gold Remastered (Nightdive's) was found too: ${REM_SRC/#$HOME/$TILDE}
+
+Thief RT plays one Thief Gold. Keep the one found (${TG_DIR/#$HOME/$TILDE}), or unpack the Remastered into ${GAMES_HOME/#$HOME/$TILDE}/$REM_NAME and play that: the game with Nightdive's HD textures and models, the sound effects restored, their reworked missions and HD cutscenes (and the game's scripts from the one found)? About 5 GB; it takes a few minutes. Either can be switched to later: File > Find Games Again." "Keep the one found" "Unpack the Remastered")"
+    [ "$r" = "Unpack the Remastered" ] && r="Unpack it"
+  fi
+  if [ "$r" = "Unpack it" ]; then
+    notify "Unpacking Thief Gold Remastered... (a few minutes)"
+    if remaster_unpack "$REM_SRC" "$GAMES_HOME/$REM_NAME" && remaster_scripts "$GAMES_HOME/$REM_NAME" "$OSM_SRC"; then
+      REM_DIR="$GAMES_HOME/$REM_NAME"; TG_DIR="$REM_DIR"
+    else
+      message "Thief Gold Remastered could not be unpacked. (The details are in $LOG.)" >/dev/null
+    fi
+  fi
+elif [ -n "$REM_DIR" ]; then
+  # (found before: a mod Nightdive added since, or one unpacked when it could not be; the
+  # game's scripts, if it has none)
+  [ -n "$REM_SRC" ] && remaster_unpack "$REM_SRC" "$REM_DIR" >&3 2>&1
+  [ -z "$(file_in "$REM_DIR" gen.osm)" ] && { remaster_scripts "$REM_DIR" "$OSM_SRC" || REM_NOTE="
+
+Thief Gold Remastered ($REM_DIR) has no scripts yet.$REM_NO_SCRIPTS"; }
+  [ -z "$TG_DIR" ] && TG_DIR="$REM_DIR"
+fi
 echo "found: TG=$TG_DIR T2=$T2_DIR" >&3
 
 TG_FOUND="Thief Gold  (found: ${TG_DIR/#$HOME/$TILDE})"
@@ -458,6 +689,33 @@ if [ -n "$TG_DIR" ]; then
 fi
 echo "black parade: have=$BP_HAVE src=$BP_SRC" >&3
 
+# The Tarnished Mirror (Thief Gold Remastered's new campaign): into Thief Gold's FMs, from
+# the remaster (fms/thief-ttm.kpf, with its HD textures from mods/ttm_hd.kpf over it, and
+# its cutscenes from movies/thief-ttm)
+TTM_HAVE="" TTM_SRC="" TAKE_TTM=""
+ttm_in_fms() {
+  local d
+  for d in "$1/FMs"/*/; do
+    [ -d "$d" ] || continue
+    [ -n "$(file_in "$d" TTM1.gam)" ] && { echo "${d%/}"; return; }
+  done
+}
+if [ -n "$TG_DIR" ]; then
+  TTM_HAVE="$(ttm_in_fms "$TG_DIR")"
+  if [ -z "$TTM_HAVE" ]; then
+    for d in "$REM_SRC" $( [ -z "$REM_SRC" ] && remaster_dirs "${GAME_ROOTS[@]}" | head -1); do
+      [ -n "$d" ] && [ -n "$(file_in "$d/fms" thief-ttm.kpf)" ] && { TTM_SRC="$d"; break; }
+    done
+  fi
+fi
+echo "tarnished mirror: have=$TTM_HAVE src=$TTM_SRC" >&3
+if [ -n "$TTM_SRC" ]; then
+  r="$(message "The Tarnished Mirror, the new campaign in Thief Gold Remastered, was found: ${TTM_SRC/#$HOME/$TILDE}
+
+Put it in Thief Gold's FMs folder, so the launcher can play it? (About 2 GB, with its HD textures and cutscenes.)" "Skip" "Install it")"
+  [ "$r" = "Install it" ] && TAKE_TTM=1
+fi
+
 TAKE_BP=""
 if [ -n "$BP_SRC" ]; then
   src="${BP_SRC#*:}"
@@ -502,7 +760,8 @@ hdmod_game() {
 listed_game() { if grep -qiE '/fam/(mbfloor|vicm01|newmech|civicbui)/'; then echo t2; else echo tg; fi; }
 
 HD_HAVE="" HD_SRC="" HD_NOTE=""
-if [ -n "$TG_DIR" ]; then
+# (not for Thief Gold Remastered: Nightdive's HD textures are its mods already)
+if [ -n "$TG_DIR" ] && [ ! -f "$TG_DIR/$REM_MARK" ]; then
   d="$(file_in "$TG_DIR" HDMOD)"
   if [ -n "$d" ] && is_hdmod "$d"; then HD_HAVE="$d"
   else
@@ -646,6 +905,43 @@ if [ -n "$TAKE_BP" ]; then
   [ -n "$BP_HAVE" ] || BP_NOTE="
 
 The Black Parade could not be put in Thief Gold's FMs folder (the details are in $LOG): unpack it into a folder of its own there."
+fi
+
+# The Tarnished Mirror into Thief Gold's FMs: the campaign, its HD textures over it (as
+# Nightdive's engine puts them: before the campaign's own), its cutscenes (English) in its
+# Movies, and its name for the launcher (fm.ini)
+TTM_NOTE=""
+if [ -n "$TAKE_TTM" ]; then
+  notify "Putting The Tarnished Mirror in Thief Gold's FMs... (a few minutes)"
+  FMS="$TG_DIR/FMs"; T="$FMS/TheTarnishedMirror"
+  mkdir -p "$FMS"
+  rm -rf "$T.new"
+  if unzip -q -o "$(file_in "$TTM_SRC/fms" thief-ttm.kpf)" -d "$T.new" >&3 2>&1; then
+    hd="$(file_in "$TTM_SRC/mods" ttm_hd.kpf)"
+    # (its modinfo.json is the HD pack's, not the campaign's)
+    [ -n "$hd" ] && unzip -q -o "$hd" -x modinfo.json -d "$T.new" >&3 2>&1
+    nd_flatten "$T.new"
+    nd_models "$T.new"
+    # (its names and texts are Nightdive's localization's: in Thief Gold's folder, where
+    # the game reads it)
+    [ -d "$TG_DIR/localization" ] || unzip -q -o -j "$(file_in "$TTM_SRC" base.kpf)" 'localization/*' \
+      -d "$TG_DIR/localization" >&3 2>&1
+    mv_dir="$(file_in "$TTM_SRC/movies" thief-ttm)"
+    if [ -n "$mv_dir" ]; then
+      mkdir -p "$T.new/Movies"
+      for m in "$mv_dir"/*.webm; do
+        [ -f "$m" ] || continue
+        case "$(basename "$m")" in *_zh-*) continue ;; esac
+        cp "$m" "$T.new/Movies/" 2>>"$LOG"
+      done
+    fi
+    printf '%s\r\n' "NiceName=The Tarnished Mirror" > "$T.new/fm.ini"
+    rm -rf "$T" && mv "$T.new" "$T" && TTM_HAVE="$T"
+  fi
+  rm -rf "$T.new"
+  [ -n "$TTM_HAVE" ] || TTM_NOTE="
+
+The Tarnished Mirror could not be put in Thief Gold's FMs folder (the details are in $LOG)."
 fi
 
 # The HD Mod into Thief Gold's folder (HDMOD), its fan-mission variants (HDMOD_FM), and
@@ -834,11 +1130,15 @@ games=""
    Thief II: ${T2_DIR/#$HOME/$TILDE}"
 [ -n "$BP_HAVE" ] && games="$games
    The Black Parade: in Thief Gold's fan missions"
+[ -n "$TTM_HAVE" ] && games="$games
+   The Tarnished Mirror: in Thief Gold's fan missions"
+[ -n "$TG_DIR" ] && [ -f "$TG_DIR/$REM_MARK" ] && games="$games
+   Nightdive's HD textures, restored sounds and reworked missions: on"
 [ -n "$HD_ON" ] && games="$games
    The Thief Gold HD Mod: on"
 [ -n "$T2HD_ON" ] && games="$games
    The Thief II HD Mod: on"
-if [ -n "$TG_DIR" ] && [ -z "$HD_ON" ] && [ -z "$HD_NOTE" ]; then
+if [ -n "$TG_DIR" ] && [ ! -f "$TG_DIR/$REM_MARK" ] && [ -z "$HD_ON" ] && [ -z "$HD_NOTE" ]; then
   HD_NOTE="
 
 Optional: the Thief Gold HD Mod (HD textures, models and skies). Download its installer (Thief1HDMod1.2.exe, from ModDB) to your Downloads, then choose File > Find Games Again in Thief RT."
@@ -852,7 +1152,7 @@ fi
 if [ -n "$SETUP" ]; then
   [ -n "$games" ] || games="
    (none)"
-  message "Your games for Thief RT:$games$BP_NOTE$HD_NOTE$T2HD_NOTE$GOG_NOTE" >/dev/null
+  message "Your games for Thief RT:$games$REM_NOTE$BP_NOTE$TTM_NOTE$HD_NOTE$T2HD_NOTE$GOG_NOTE" >/dev/null
   exit 0
 fi
 if [ -n "$DEFER" ]; then
@@ -870,7 +1170,7 @@ r="$(message "Done. Thief RT is in your ${APPS/#$HOME/$TILDE} folder.$games
 
 Open it to choose the game (or a fan mission from its FMs folder), ray tracing or OpenGL, and the quality: Ultra, High, Medium or Low. In the game, Cmd+, (or F10) shows the ray tracing settings.
 
-The first time a level is played, the materials of its textures are made and kept: it can look plain for a few seconds.$BP_NOTE$HD_NOTE$T2HD_NOTE$GOG_NOTE" "Show in Finder" "Open Thief RT")"
+The first time a level is played, the materials of its textures are made and kept: it can look plain for a few seconds.$REM_NOTE$BP_NOTE$TTM_NOTE$HD_NOTE$T2HD_NOTE$GOG_NOTE" "Show in Finder" "Open Thief RT")"
 case "$r" in
   "Open Thief RT") open "$A" ;;
   "Show in Finder") open -R "$A" ;;

@@ -27,6 +27,7 @@
 
 static char gProfile[32] = "thief2";
 static char gContentMode[32] = "configured";
+extern "C" void ResStringSetLocalization(const char* path);
 static char gBasePath[DARK_CONTENT_MAX_PATH] = ".";
 static char gFMRoot[DARK_CONTENT_MAX_PATH] = "";
 static char gCollectionRoot[DARK_CONTENT_MAX_PATH] = "";
@@ -932,6 +933,24 @@ void DarkContentConfigure(int argc, const char* argv[])
    PublishPath("script_module_path", kDarkContentScripts);
    PublishPath("include_path", kDarkContentIncludes);
    PublishPath("movie_path", kDarkContentMovies);
+   // Nightdive's localization ("$Key" strings: Thief Gold Remastered's
+   // additions), if the game has it: localization/loc_<language>.txt
+   {
+      char language[64] = "english", loc[DARK_CONTENT_MAX_PATH + 96];
+      config_get_raw("language", language, sizeof(language));
+      for (char *c = language; *c; ++c)
+         if (*c == ' ' || *c == '\r' || *c == '\n' || *c == '\t')
+            *c = 0;
+      snprintf(loc, sizeof(loc), "%s/localization/loc_%s.txt", gBasePath, language);
+      char resolved[DARK_CONTENT_MAX_PATH + 96];
+      if (!PlatformResolvePath(loc, resolved, sizeof(resolved)))
+      {
+         snprintf(loc, sizeof(loc), "%s/localization/loc_english.txt", gBasePath);
+         if (!PlatformResolvePath(loc, resolved, sizeof(resolved)))
+            resolved[0] = 0;
+      }
+      ResStringSetLocalization(resolved[0] ? resolved : NULL);
+   }
    ConfigureSavePath(argc, argv, fmName, vanilla);
    // Explicit command-line selections supersede the environment inherited
    // from the picker process. Publish the resolved selection so crash reports,

@@ -1521,6 +1521,20 @@ bool cEnvironment::InvokeImport(const sImport &item, sCpuState *state,
       return ReturnStdcall(state, memory, 8, 0, error);
    if (IsKernelImport(item, "Sleep"))
       return ReturnStdcall(state, memory, 4, 0, error);
+   // Semaphores (Script-T1.osm's runtime, Thief Gold Remastered's reworked
+   // missions): scripts run on one thread, so one is never waited for -- made
+   // (a handle), released and waited on at once
+   if (IsKernelImport(item, "CreateSemaphoreA") || IsKernelImport(item, "CreateSemaphoreW"))
+      return ReturnStdcall(state, memory, 16, 0x5E3A0001u, error);
+   if (IsKernelImport(item, "ReleaseSemaphore"))
+   {
+      uint32_t previous;
+      if (!ReadStackArgument(*state, *memory, 2, &previous, error)) return false;
+      if (previous && !memory->Write32(previous, 0, error)) return false;
+      return ReturnStdcall(state, memory, 12, 1, error);
+   }
+   if (IsKernelImport(item, "WaitForSingleObject"))
+      return ReturnStdcall(state, memory, 8, 0, error);   // WAIT_OBJECT_0
    if (IsKernelImport(item, "IsValidCodePage"))
       return ReturnStdcall(state, memory, 4, 1, error);
    if (IsKernelImport(item, "GetUserDefaultLCID"))

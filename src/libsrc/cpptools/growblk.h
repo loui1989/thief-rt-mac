@@ -14,6 +14,8 @@ public:
     void Append(const char* s);
 
     int GetSize();
+    // back to an earlier size (what was appended after it, dropped)
+    void SetSize(int size);
 
     char* GetBlock();
 

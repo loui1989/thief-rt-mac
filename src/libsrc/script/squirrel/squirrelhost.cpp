@@ -272,6 +272,12 @@ static bool RunSource(HSQUIRRELVM vm, const char* source, size_t size,
 
 static bool ReadFile(const char* path, std::string& data)
 {
+   // (a script's path is joined Windows style, "mods\\x\\sq_scripts\\a.nut": the
+   // platform's own name for it, its separators and its letters' case. The
+   // Thief Gold Remastered's reworked missions' scripts, in a mod, were not read.)
+   char resolved[4096];
+   if (PlatformResolvePath(path, resolved, sizeof(resolved)))
+      path = resolved;
    FILE* file = fopen(path, "rb");
    if (!file)
       return false;

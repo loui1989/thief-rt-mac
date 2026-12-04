@@ -10,6 +10,12 @@
 #include <vector>
 #include <chrono>
 
+// BC1-BC5 and BC7 blocks (DX10 DDS files: Thief Gold Remastered's textures are all
+// BC7): iOrange's bcdec, MIT or Unlicense (3rdparty/bcdec)
+#define BCDEC_STATIC
+#define BCDEC_IMPLEMENTATION
+#include <bcdec.h>
+
 #ifndef NO_DB_MEM
 // Must be last header
 #include <memall.h>
@@ -221,6 +227,92 @@ bool DecodeRgb(const uint8* source, size_t sourceSize, unsigned width,
    return true;
 }
 
+// A DX10 DDS's image (its DXGI format): the block formats bcdec decodes, and plain
+// 8-bit RGBA and BGRA. Each block is written as 4x4 RGBA into a scratch block, then
+// copied in (the image's edges cut)
+bool DecodeDxgi(const uint8* source, size_t sourceSize, uint32 dxgi,
+                unsigned width, unsigned height, std::vector<RgbaPixel>* pixels)
+{
+   if (dxgi == 28 || dxgi == 29 || dxgi == 87 || dxgi == 91)
+   {
+      const bool bgra = dxgi == 87 || dxgi == 91;
+      const size_t count = static_cast<size_t>(width) * height;
+      if (count > sourceSize / 4)
+         return false;
+      for (size_t i = 0; i < count; ++i)
+      {
+         const uint8* p = source + i * 4;
+         (*pixels)[i] = bgra ? RgbaPixel{p[2], p[1], p[0], p[3]}
+                             : RgbaPixel{p[0], p[1], p[2], p[3]};
+      }
+      return true;
+   }
+   int kind;
+   size_t blockBytes;
+   switch (dxgi)
+   {
+   case 70: case 71: case 72: kind = 1; blockBytes = 8; break;    // BC1
+   case 73: case 74: case 75: kind = 2; blockBytes = 16; break;   // BC2
+   case 76: case 77: case 78: kind = 3; blockBytes = 16; break;   // BC3
+   case 79: case 80: kind = 4; blockBytes = 8; break;             // BC4 (grey)
+   case 82: case 83: kind = 5; blockBytes = 16; break;            // BC5 (red, green)
+   case 97: case 98: case 99: kind = 7; blockBytes = 16; break;   // BC7
+   default: return false;
+   }
+   const size_t blocksWide = (static_cast<size_t>(width) + 3) / 4;
+   const size_t blocksHigh = (static_cast<size_t>(height) + 3) / 4;
+   if (blocksWide > std::numeric_limits<size_t>::max() / blocksHigh ||
+       blocksWide * blocksHigh > sourceSize / blockBytes)
+      return false;
+   for (size_t blockY = 0; blockY < blocksHigh; ++blockY)
+   {
+      for (size_t blockX = 0; blockX < blocksWide; ++blockX)
+      {
+         const uint8* block = source + (blockY * blocksWide + blockX) * blockBytes;
+         uint8 rgba[16 * 4];
+         if (kind == 4 || kind == 5)
+         {
+            uint8 two[16 * 2] = {};
+            if (kind == 4) bcdec_bc4(block, two, 4);
+            else bcdec_bc5(block, two, 8);
+            for (int i = 0; i < 16; ++i)
+            {
+               const uint8 r = kind == 4 ? two[i] : two[i * 2];
+               const uint8 g = kind == 4 ? two[i] : two[i * 2 + 1];
+               const uint8 b = kind == 4 ? two[i] : 0;
+               rgba[i * 4] = r; rgba[i * 4 + 1] = g; rgba[i * 4 + 2] = b; rgba[i * 4 + 3] = 255;
+            }
+         }
+         else
+         {
+            switch (kind)
+            {
+            case 1: bcdec_bc1(block, rgba, 16); break;
+            case 2: bcdec_bc2(block, rgba, 16); break;
+            case 3: bcdec_bc3(block, rgba, 16); break;
+            default: bcdec_bc7(block, rgba, 16); break;
+            }
+         }
+         for (unsigned y = 0; y < 4; ++y)
+         {
+            const size_t destinationY = blockY * 4 + y;
+            if (destinationY >= height)
+               break;
+            for (unsigned x = 0; x < 4; ++x)
+            {
+               const size_t destinationX = blockX * 4 + x;
+               if (destinationX < width)
+               {
+                  const uint8* p = rgba + (y * 4 + x) * 4;
+                  (*pixels)[destinationY * width + destinationX] = {p[0], p[1], p[2], p[3]};
+               }
+            }
+         }
+      }
+   }
+   return true;
+}
+
 uint16 Pack565(const RgbaPixel& pixel)
 {
    return static_cast<uint16>(((pixel.r >> 3) << 11) |
@@ -284,10 +376,25 @@ static grs_bitmap* ResDdsReadImageImpl(IStoreStream* pStream,
    if (pixelFlags & 0x4)
    {
       const uint32 fourCc = ReadLe32(header + 84);
-      decoded = DecodeBlocks(encoded.data(), encoded.size(), fourCc,
-                             width, height, &pixels);
-      if (!decoded)
-         Warning(("Unsupported DDS compression %.4s\n", header + 84));
+      if (fourCc == MakeFourCc('D', 'X', '1', '0'))
+      {
+         // (the DX10 header after the DDS one: its DXGI format first, 20 bytes)
+         if (encoded.size() >= 20)
+         {
+            const uint32 dxgi = ReadLe32(encoded.data());
+            decoded = DecodeDxgi(encoded.data() + 20, encoded.size() - 20, dxgi,
+                                 width, height, &pixels);
+            if (!decoded)
+               Warning(("Unsupported DDS format (DXGI %u)\n", dxgi));
+         }
+      }
+      else
+      {
+         decoded = DecodeBlocks(encoded.data(), encoded.size(), fourCc,
+                                width, height, &pixels);
+         if (!decoded)
+            Warning(("Unsupported DDS compression %.4s\n", header + 84));
+      }
    }
    else if (pixelFlags & 0x40)
    {

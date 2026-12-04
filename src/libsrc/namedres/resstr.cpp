@@ -7,11 +7,102 @@
 #include <hashset.h>
 #include <hshsttem.h>
 
+#include <string>
+#include <unordered_map>
+#include <cstdio>
+#include <cstring>
+
 #ifndef NO_DB_MEM
 // Must be last header
 #include <memall.h>
 #include <dbmem.h>
 #endif
+
+// Nightdive's localization (Thief Gold Remastered's KEX engine): a string whose
+// text is "$Key" is the localization file's Key -- The Tarnished Mirror's object
+// names, the reworked missions' hints. The file: ResStringSetLocalization's
+// (localization/loc_english.txt), lines of a key and its text, as
+//    Key = "text"     $Key "text"     Key: "text"     Key text
+namespace
+{
+std::unordered_map<std::string, std::string>* g_pLocalization = nullptr;
+
+std::string LocKey(const char* s, size_t n)
+{
+	std::string k(s, n);
+	for (auto& c : k)
+		c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+	return k;
+}
+}
+
+extern "C" void ResStringSetLocalization(const char* path)
+{
+	delete g_pLocalization;
+	g_pLocalization = nullptr;
+	FILE* f = path ? fopen(path, "rb") : nullptr;
+	if (!f)
+		return;
+	g_pLocalization = new std::unordered_map<std::string, std::string>{};
+	char line[8192];
+	while (fgets(line, sizeof(line), f))
+	{
+		const char* p = line;
+		// (a UTF-8 file's mark)
+		if (!strncmp(p, "\xEF\xBB\xBF", 3))
+			p += 3;
+		while (*p == ' ' || *p == '\t')
+			++p;
+		if (*p == '"')
+			++p;
+		if (*p == '$')
+			++p;
+		const char* key = p;
+		while (*p && (isalnum(static_cast<unsigned char>(*p)) || *p == '_' || *p == '.' || *p == '-'))
+			++p;
+		if (p == key)
+			continue;
+		const size_t keyLen = static_cast<size_t>(p - key);
+		if (*p == '"')
+			++p;
+		while (*p == ' ' || *p == '\t' || *p == '=' || *p == ':' || *p == ',')
+			++p;
+		std::string text;
+		if (*p == '"')
+		{
+			for (++p; *p && *p != '"'; ++p)
+			{
+				if (*p == '\\' && p[1])
+				{
+					++p;
+					text += *p == 'n' ? '\n' : *p == 't' ? '\t' : *p;
+				}
+				else
+					text += *p;
+			}
+		}
+		else
+		{
+			text = p;
+			while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
+				text.pop_back();
+		}
+		if (!text.empty())
+			(*g_pLocalization)[LocKey(key, keyLen)] = text;
+	}
+	fclose(f);
+}
+
+static const char* ResStringLocalized(const char* text)
+{
+	if (!g_pLocalization || text[0] != '$' || !text[1])
+		return nullptr;
+	for (const char* c = text + 1; *c; ++c)
+		if (!(isalnum(static_cast<unsigned char>(*c)) || *c == '_' || *c == '.' || *c == '-'))
+			return nullptr;
+	auto it = g_pLocalization->find(LocKey(text + 1, strlen(text + 1)));
+	return it == g_pLocalization->end() ? nullptr : it->second.c_str();
+}
 
 class cStringResIndexHash;
 
@@ -173,6 +264,15 @@ void* cStringResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride
 			break;
 
 		pBlock.Append('\0');
+		// ("$Key": the localization's text instead)
+		if (const char* localized = ResStringLocalized(static_cast<const char*>(pBlock.GetBlock()) + stringStart))
+		{
+			const std::string text = localized;
+			pBlock.SetSize(stringStart);
+			for (char ch : text)
+				pBlock.Append(ch);
+			pBlock.Append('\0');
+		}
 
 		auto* pEntry = new cStringResEntry{ name, stringStart };
 		pTable->LookupTable->Insert(pEntry);

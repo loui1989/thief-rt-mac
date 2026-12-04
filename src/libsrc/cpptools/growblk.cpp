@@ -56,6 +56,12 @@ int cGrowingBlock::GetSize()
 	return m_curp;
 }
 
+void cGrowingBlock::SetSize(int size)
+{
+	if (size >= 0 && size <= m_curp)
+		m_curp = size;
+}
+
 char* cGrowingBlock::GetBlock()
 {
 	return m_pTempBlock;

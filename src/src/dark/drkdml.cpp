@@ -49,6 +49,11 @@
 #include <linkbase.h>
 #include <objtype.h>
 #include <mprintf.h>
+#include <platform_services.h>
+#include <config.h>
+#include <objpos.h>
+#include <objscale.h>
+#include <objdef.h>
 
 #include <ctype.h>
 #include <stdio.h>
@@ -569,6 +574,79 @@ static void dml_tag_block(sDMLRun *run, const char *tag, sDMLText *t, int first,
       ++run->failed;
 }
 
+// CreateArch <parent> <name> { ... }: an archetype made under its parent (or the
+// one of that name already there: the same file read again after a saved game),
+// its block's +ObjProp / -ObjProp lines set on it
+static ObjID dml_create_arch(sDMLRun *run, const char *parentTok, BOOL parentQuoted,
+                             const char *name)
+{
+   AutoAppIPtr_(ObjectSystem, pObjSys);
+   ObjID have = pObjSys->GetObjectNamed(name);
+   if (have != OBJ_NULL)
+   {
+      ++run->done;
+      return have;
+   }
+   ObjID parent = dml_object(run, parentTok, parentQuoted);
+   if (parent == OBJ_NULL || !OBJ_IS_ABSTRACT(parent))
+   {
+      ++run->failed;
+      return OBJ_NULL;
+   }
+   AutoAppIPtr_(TraitManager, pTraitMan);
+   ObjID arch = pTraitMan->CreateArchetype(name, parent);
+   if (arch == OBJ_NULL)
+      ++run->failed;
+   else
+      ++run->done;
+   return arch;
+}
+
+static void dml_arch_block(sDMLRun *run, ObjID arch, sDMLText *t, int from, int to)
+{
+   for (int j = from; j < to;)
+   {
+      const char *s = t->lines[j];
+      char cmd[64], prop[256], word[16];
+      BOOL q;
+      if (!dml_token(&s, cmd, sizeof(cmd), &q))
+      {
+         ++j;
+         continue;
+      }
+      if ((_stricmp(cmd, "+ObjProp") && _stricmp(cmd, "-ObjProp")) ||
+          !dml_token(&s, prop, sizeof(prop), &q))
+      {
+         ++run->unsupported;
+         ++j;
+         continue;
+      }
+      const char *rest = s, *before = s, *eq = NULL;
+      if (dml_token(&rest, word, sizeof(word), &q) && !q && !strcmp(word, "="))
+         eq = rest;
+      else
+         rest = before;
+      int f = j + 1, l = j + 1, n = j + 1;
+      if (!eq && !dml_block(t, j, rest, &f, &l, &n))
+         f = l = n = j + 1;
+      if (cmd[0] == '+')
+         dml_obj_prop(run, arch, prop, t, f, l, eq);
+      else
+      {
+         IProperty *p = dml_property(prop);
+         if (p)
+         {
+            p->Delete(arch);
+            ++run->done;
+            SafeRelease(p);
+         }
+         else
+            ++run->failed;
+      }
+      j = n;
+   }
+}
+
 static void dml_apply_file(const char *path, BOOL tagBlocksOnly, BOOL abstractOnly)
 {
    sDMLText t;
@@ -628,6 +706,13 @@ static void dml_apply_file(const char *path, BOOL tagBlocksOnly, BOOL abstractOn
       }
       else if (!_stricmp(cmd, "TagBlock") && ntok >= 1)
          dml_tag_block(&run, tok[0], &t, first, last);
+      else if (!_stricmp(cmd, "CreateArch") && ntok >= 2)
+      {
+         // (an archetype: made with a saved game too, its gamesys loaded anew)
+         ObjID arch = dml_create_arch(&run, tok[0], tq[0], tok[1]);
+         if (arch != OBJ_NULL && hasBlock)
+            dml_arch_block(&run, arch, &t, first, last);
+      }
       else if (tagBlocksOnly && !abstractOnly)
          ++run.skipped;
       else if ((!_stricmp(cmd, "+ObjProp") || !_stricmp(cmd, "-ObjProp")) && ntok >= 2)
@@ -727,6 +812,8 @@ static int dml_folders(char dirs[][260], int max)
    return n;
 }
 
+static void MissionPlaceDecorations(char dirs[][260], int ndirs, int missnum);
+
 void MissionApplyDMLs(void)
 {
    char dirs[32][260];
@@ -761,4 +848,162 @@ void MissionApplyDMLs(void)
       snprintf(path, sizeof(path), "%s/%s", dirs[d], missName);
       dml_apply_file(path, save, save);
    }
+
+   // dbmods/*.dml (NewDark): every mission's, a mod's own changes to the gamesys
+   // and its archetypes -- Thief Gold Remastered's decorations' archetypes. Not in
+   // a fan mission (made for its own gamesys), unless it is the fan mission's own.
+   const char *fm = DarkContentFMPath();
+   for (int d = ndirs - 1; d >= 0; --d)
+   {
+      if (fm && *fm && _strnicmp(dirs[d], fm, strlen(fm)) != 0)
+         continue;
+      char pattern[400];
+      snprintf(pattern, sizeof(pattern), "%s/dbmods/*.dml", dirs[d]);
+      char names[64][260];
+      int n = 0;
+      sPlatformFileFind find = {};
+      if (PlatformFindFirst(pattern, &find))
+      {
+         do
+            if (!(find.attributes & kPlatformFileDirectory) && n < 64)
+               snprintf(names[n++], 260, "%s", find.name);
+         while (PlatformFindNext(&find));
+         PlatformFindClose(&find);
+      }
+      qsort(names, n, sizeof(names[0]), [](const void *a, const void *b)
+            { return _stricmp((const char *)a, (const char *)b); });
+      for (int k = 0; k < n; ++k)
+      {
+         char path[700];
+         snprintf(path, sizeof(path), "%s/dbmods/%s", dirs[d], names[k]);
+         dml_apply_file(path, save, save);
+      }
+   }
+
+   if (missnum > 0 && !(fm && *fm) && !config_is_defined("no_decorations"))
+      MissionPlaceDecorations(dirs, ndirs, missnum);
+}
+
+////////////////////////////////////////////////////////////
+// DECORATIONS
+//
+// Thief Gold Remastered's: objects added to the missions (cobbles, cobwebs, rugs,
+// plants...), listed in decorations/missN.decoproject -- Nightdive's Squirrel
+// tables, placed by their scripts each time a mission or a saved game is loaded,
+// as transient objects (never saved). Here the same, read natively:
+//
+//    ["missions"] = { ["miss2"] = { ["groups"] = { ["streets"] = { ["objects"] = [
+//       { ["scale"] = vector(1, 1, 1), ["name"] = "ND-cobble1",
+//         ["facing"] = vector(0, 0, 27.8), ["position"] = vector(94.9, -163.6, -7.9) },
+//
+// (their archetypes: dbmods' CreateArch). The first folder with the mission's
+// file gives its decorations.
+
+static BOOL deco_vector(const char *line, const char *key, mxs_vector *v)
+{
+   const char *k = strstr(line, key);
+   if (!k)
+      return FALSE;
+   const char *p = strstr(k, "vector(");
+   if (!p)
+      return FALSE;
+   float x, y, z;
+   if (sscanf(p + 7, "%f , %f , %f", &x, &y, &z) != 3)
+      return FALSE;
+   v->x = x; v->y = y; v->z = z;
+   return TRUE;
+}
+
+static BOOL deco_string(const char *line, const char *key, char *out, int size)
+{
+   const char *k = strstr(line, key);
+   if (!k)
+      return FALSE;
+   const char *q = strchr(k + strlen(key), '"');
+   if (!q)
+      return FALSE;
+   const char *e = strchr(q + 1, '"');
+   if (!e || e - q - 1 >= size)
+      return FALSE;
+   memcpy(out, q + 1, e - q - 1);
+   out[e - q - 1] = 0;
+   return TRUE;
+}
+
+static void MissionPlaceDecorations(char dirs[][260], int ndirs, int missnum)
+{
+   char want[32], path[400];
+   snprintf(want, sizeof(want), "[\"miss%d\"]", missnum);
+   sDMLText t = {};
+   for (int d = 0; d < ndirs && !t.data; ++d)
+   {
+      snprintf(path, sizeof(path), "%s/decorations/miss%d.decoproject", dirs[d], missnum);
+      dml_read(path, &t);
+   }
+   if (!t.data)
+      return;
+   AutoAppIPtr_(ObjectSystem, pObjSys);
+   int placed = 0, failed = 0;
+   BOOL inMission = FALSE, inObject = FALSE;
+   char name[128] = "";
+   mxs_vector pos = {}, fac = {}, scale = {1, 1, 1};
+   BOOL havePos = FALSE;
+   for (int i = 0; i < t.count; ++i)
+   {
+      const char *line = t.lines[i];
+      // a mission's table: ["missN"] = { (another mission's: its objects left)
+      const char *m = strstr(line, "[\"miss");
+      if (m && strchr(line, '{') && !strstr(line, "missions"))
+         inMission = strncmp(m, want, strlen(want)) == 0;
+      if (!inMission)
+         continue;
+      const char *open = dml_skip(line);
+      if (*open == '{')
+      {
+         inObject = TRUE;
+         name[0] = 0;
+         havePos = FALSE;
+         fac.x = fac.y = fac.z = 0;
+         scale.x = scale.y = scale.z = 1;
+      }
+      if (!inObject)
+         continue;
+      deco_string(line, "[\"name\"]", name, sizeof(name));
+      if (deco_vector(line, "[\"position\"]", &pos))
+         havePos = TRUE;
+      deco_vector(line, "[\"facing\"]", &fac);
+      deco_vector(line, "[\"scale\"]", &scale);
+      if (*open == '}')
+      {
+         inObject = FALSE;
+         if (!name[0] || !havePos)
+            continue;
+         ObjID arch = pObjSys->GetObjectNamed(name);
+         if (arch == OBJ_NULL || !OBJ_IS_ABSTRACT(arch))
+         {
+            if (failed++ < 3)
+               mprintf("Decorations: no archetype \"%s\"\n", name);
+            continue;
+         }
+         ObjID obj = pObjSys->BeginCreate(arch, kObjectConcrete);
+         if (obj == OBJ_NULL)
+         {
+            ++failed;
+            continue;
+         }
+         // (degrees: bank, pitch, heading)
+         mxs_angvec ang;
+         ang.tx = (mxs_ang)(fac.x * 65536.0f / 360.0f);
+         ang.ty = (mxs_ang)(fac.y * 65536.0f / 360.0f);
+         ang.tz = (mxs_ang)(fac.z * 65536.0f / 360.0f);
+         ObjPosUpdate(obj, &pos, &ang);
+         if (scale.x != 1 || scale.y != 1 || scale.z != 1)
+            ObjSetScale(obj, &scale);
+         pObjSys->SetObjTransience(obj, TRUE);
+         pObjSys->EndCreate(obj);
+         ++placed;
+      }
+   }
+   dml_free(&t);
+   mprintf("Decorations: miss%d: %d placed, %d not\n", missnum, placed, failed);
 }

@@ -171,6 +171,7 @@ lic "7-Zip (LGPL, BSD, unRAR).txt" "$PKG/licences/7-Zip-License.txt"
 lic "innoextract (zlib).txt" "$PKG/licences/innoextract-LICENSE.txt"
 lic "Boost (BSL 1.0).txt" "$PKG/licences/Boost-LICENSE_1_0.txt"
 lic "xz liblzma (0BSD).txt" "$PKG/licences/xz-liblzma-COPYING.0BSD.txt"
+lic "bcdec (MIT or Unlicense).txt" "$PKG/licences/bcdec-LICENSE.txt"
 # the source: the engine as built here, the changes to the path tracer, and how it is all
 # built (setup.sh: which versions of the libraries; FFmpeg and OpenAL Soft can be rebuilt
 # and the engine linked again with them)

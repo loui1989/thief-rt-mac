@@ -32,6 +32,10 @@ The app isn't notarised: the first time, macOS refuses to open it. Go to **Syste
 - A **launcher** (game, campaign or fan mission, renderer, quality, OpenGL options) and an **installer** that finds your games and offers to set up The Black Parade and the HD Mod.
 - In game, **Cmd+,** or **F10** opens the graphics settings.
 
+### Optional: Thief Gold Remastered (Nightdive's)
+
+If you also have Nightdive's Thief Gold Remastered (its folder, with `thief.kpf` and `base.kpf`), the installer offers to unpack it into `~/Games/Thief Gold Remastered` and play that: Thief Gold with Nightdive's HD textures and models (their BC7 textures are decoded by Thief RT), the objects they added to the missions, the restored sound effects, their reworked missions, their HD cutscenes, and their new campaign, The Tarnished Mirror, in Thief Gold's FMs. The original game's scripts (`GEN.OSM`, `CONVICT.OSM`, `MISSnn.OSM`) are copied from Thief Gold (Steam or GOG), which is needed too: the remaster's own are for Nightdive's engine.
+
 ### Optional: the Thief Gold HD Mod
 
 Hand-made HD textures, models and skies for Thief Gold. Download the full installer (`Thief1HDMod1.2.exe`) into your Downloads folder and the Thief RT installer finds it and sets it up (Thief RT brings its own innoextract to unpack it). An `HDMOD` folder copied from a Windows install works too.

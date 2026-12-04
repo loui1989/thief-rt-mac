@@ -1076,6 +1076,19 @@ static BOOL LoadFXOrModel(char *objName, int idx)
 
    pRes = IResMan_Bind(pResMan, objName, RESTYPE_MODEL, MDModelPath, NULL, 0);
    if (pRes) {
+      // a model of a version this engine does not read (Thief Gold Remastered's
+      // LGMD 6, eight of them): left out, as missing, not drawn from data
+      // read as another layout
+      const mds_model *m = (const mds_model *)IRes_Lock(pRes);
+      const BOOL readable = m && !strncmp(m->id, "LGMD", 4) && m->ver <= MD_CUR_VER;
+      if (m && !readable)
+         Warning(("LoadFXOrModel: %s is a model of version %u: not read\n", objName, m->ver));
+      IRes_Unlock(pRes);
+      if (!readable) {
+         SafeRelease(pRes);
+         SafeRelease(pResMan);
+         return FALSE;
+      }
       g_aModelHandles[idx].type = OM_TYPE_MD;
       goto found_model_type;
    }
