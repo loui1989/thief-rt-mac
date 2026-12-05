@@ -7074,6 +7074,30 @@ static void PlayerStuckWatch(long dt_msec)
       mprintf("Player stuck: by %s (%.1f ft off), passing through it for a moment\n",
               ObjWarnName(nearObj), nearest);
    }
+   // Stuck inside the world, his foot through the floor: the foot (a point)
+   // slipped into the seam at the foot of a step -- the Remastered well
+   // shed's, in Bafford's grounds -- and his knee, on the floor, caught the
+   // step's face; nothing in the physics puts a point back up through a
+   // floor, so he stayed there, in a saved game too, until he walked off
+   // another way. Put up the least that frees him (a step's height at most).
+   if (s_stuck >= 0.3f && s_playerCreatureGhost <= 0.0f && !PhysObjIsMantling(player) &&
+       !PhysObjValidPos(player, NULL))
+   {
+      for (float dz = 0.05f; dz <= 1.25f; dz += 0.05f)
+      {
+         mxs_vector delta, to;
+         mx_mk_vec(&delta, 0.0f, 0.0f, dz);
+         if (!PhysObjValidPos(player, &delta))
+            continue;
+         mx_add_vec(&to, &here, &delta);
+         mprintf("Player stuck: inside the world at (%.2f %.2f %.2f) -- his foot through the floor; "
+                 "put up %.2f ft, where he is free\n", here.x, here.y, here.z, dz);
+         PhysSetModLocation(player, &to);
+         s_last = to;
+         s_stuck = 0.0f;
+         return;
+      }
+   }
    // (short hold-ups too: caught in a doorway or a crawlspace for a moment)
    if (s_stuck < 0.4f || s_told || s_episodes >= 40)
       return;

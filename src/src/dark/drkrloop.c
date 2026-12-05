@@ -39,6 +39,16 @@
 #include <render_rt.h>
 #endif
 #include <doorphys.h>
+#include <plyrmode.h>
+#include <playrobj.h>
+#include <objpos.h>
+#include <wrtype.h>
+#include <physapi.h>
+#include <osysbase.h>
+#include <objedit.h>
+#include <math.h>
+#include <unistd.h>
+#include <drksave.h>
 #include <memall.h>
 #include <dbmem.h>   // must be last header! 
 
@@ -132,6 +142,79 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
                int at = 0, door = 0;
                if (sscanf(p, "%d:%d", &at, &door) == 2 && at == s_testFrames && IsDoor(door))
                   DoorPhysActivate(door, GetDoorStatus(door) == kDoorClosed ? DOORPHYS_OPEN : DOORPHYS_CLOSE);
+               p = strchr(p, ';');
+               if (!p) break;
+               ++p;
+            }
+         }
+         // (and DARK_TEST_LOAD="frame:file": that saved game loaded then)
+         where = getenv("DARK_TEST_LOAD");
+         if (where)
+         {
+            int at = 0, n = 0;
+            if (sscanf(where, "%d:%n", &at, &n) == 1 && at == s_testFrames)
+               mprintf("Test load: %s: %ld\n", where + n, DarkQuickLoadGameFile(where + n));
+         }
+         // (and DARK_TEST_HITCH="from:to:ms": frames that long, from that
+         // frame to that one -- a slow frame's long physics step)
+         where = getenv("DARK_TEST_HITCH");
+         if (where)
+         {
+            int from = 0, to = 0, ms = 0;
+            if (sscanf(where, "%d:%d:%d", &from, &to, &ms) == 3 && s_testFrames >= from && s_testFrames <= to)
+               usleep(ms * 1000);
+         }
+         // (and DARK_TEST_WALK="from:to:speed;..." -- the player walking
+         // forward (speed 1, 2 running, -1 back) from that frame to that one,
+         // where he is every 5 frames in the log: a step he sticks at shows)
+         where = getenv("DARK_TEST_WALK");
+         if (where)
+         {
+            const char *p = where;
+            while (*p)
+            {
+               int from = 0, to = 0;
+               float speed = 1.0f;
+               char crouch = 0;   // ("from:to:speedc": crouched)
+               if (sscanf(p, "%d:%d:%f%c", &from, &to, &speed, &crouch) >= 2)
+               {
+                  if (s_testFrames == from)
+                  {
+                     if (crouch == 'c')
+                        SetPlayerMode(kPM_Crouch);
+                     SetForwardState(speed);
+                     UpdatePlayerSpeed();
+                  }
+                  if (s_testFrames == to)
+                  {
+                     SetForwardState(0.0f);
+                     UpdatePlayerSpeed();
+                     if (crouch == 'c')
+                        SetPlayerMode(kPM_Stand);
+                  }
+                  if (s_testFrames >= from && s_testFrames <= to + 30 && (s_testFrames - from) % 5 == 0 &&
+                      PlayerObjectExists())
+                  {
+                     mxs_vector *pos = &ObjPosGet(PlayerObject())->loc.vec;
+                     mprintf("Test walk: frame %d, the player at (%.2f %.2f %.2f)\n", s_testFrames,
+                             pos->x, pos->y, pos->z);
+                     if (s_testFrames == from)
+                     {
+                        // (what has physics within 6 ft of him, at the start)
+                        ObjID o;
+                        for (o = 1; o < gMaxObjID; ++o)
+                        {
+                           ObjPos *op;
+                           if (o == PlayerObject() || !PhysObjHasPhysics(o) || (op = ObjPosGet(o)) == NULL)
+                              continue;
+                           if (fabs(op->loc.vec.x - pos->x) < 6 && fabs(op->loc.vec.y - pos->y) < 9 &&
+                               fabs(op->loc.vec.z - pos->z) < 6)
+                              mprintf("Test walk: object %d \"%s\" with physics at (%.2f %.2f %.2f)\n", o,
+                                      ObjEditName(o), op->loc.vec.x, op->loc.vec.y, op->loc.vec.z);
+                        }
+                     }
+                  }
+               }
                p = strchr(p, ';');
                if (!p) break;
                ++p;
