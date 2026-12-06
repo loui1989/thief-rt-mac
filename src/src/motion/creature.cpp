@@ -922,6 +922,13 @@ void CreaturesClose()
 
 ///////////////////////////////////////////////////
 
+// (a creature type this engine has: NewDark 1.28's custom ones, a mission's
+// own creatures/*.nut skeletons, it has not)
+BOOL CreatureTypeKnown(int type)
+{
+   return type >= 0 && type < g_nCreatureTypes;
+}
+
 cCreature *CreatureCreate(int type, const ObjID objID)
 {
    Assert_(type>=0&&type<g_nCreatureTypes);

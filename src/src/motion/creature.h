@@ -314,6 +314,8 @@ inline mxs_vector &cCreature::GetStandingOffset()
    return m_standingOffset;
 }
 
+EXTERN BOOL CreatureTypeKnown(int type);
+
 struct sCreatureHandle
 {
    int type;

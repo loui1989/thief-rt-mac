@@ -38,6 +38,7 @@
 #include <objnotif.h>
 
 // must be last header
+#include <mprintf.h>
 #include <dbmem.h>
 
 EXTERN int g_SimRunning; // from biploop.c
@@ -208,6 +209,16 @@ public:
       {
          // Get the real handle
          Get(obj,&handle);
+         // a type this engine hasn't got (a mission's custom creature, NewDark
+         // 1.28's creatures/*.nut): the creature kept as it was -- making one
+         // past the end of the table crashed the game (The Tarnished Mirror's dogs)
+         if (!CreatureTypeKnown(handle->type))
+         {
+            mprintf("Creature: type %d for object %d is not one this engine has; kept as it was\n",handle->type,obj);
+            if (handle->pCreature)
+               handle->type = handle->pCreature->GetType();
+            return;
+         }
          MakeCreature(obj,handle);
          g_DontListen=TRUE;
          Set(obj,handle);
@@ -235,7 +246,7 @@ public:
       {
       case kObjNotifyCreate:
          // Get the real handle
-         if (Get(obj,&pHandle))
+         if (Get(obj,&pHandle) && CreatureTypeKnown(pHandle->type))
          {
             sCreatureHandle newHandle = *pHandle;
             MakeCreature(obj, &newHandle, FALSE);
