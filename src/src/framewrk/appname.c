@@ -34,6 +34,10 @@
 const char* AppName(void)
 {
    static char buf[128];
+#if (defined(__unix__) || defined(__APPLE__)) && defined(THIEF) && !defined(EDITOR) && !defined(SHOCK) && !defined(DEEPC)
+   // (the port's own name: the window's title, not "Thief 2 Final 1.18 MSVC opt playtest")
+   return "Thief RT";
+#endif
    lg_sprintf(buf,"%s %s",NAME,VersionString());
    return buf;
 }

@@ -2962,6 +2962,23 @@ uint8_t nearest_index(const uint8_t *pal, int r, int g, int b)
 
 void draw_load_bar(float fraction)
 {
+   if (g_uiFrame) {
+      // The Remastered menus' own loading page (its percentage) -- no bar.
+      // (The path tracer shows that picture itself: a Present after it put
+      // back the empty, grey world it has before a mission is up.)
+      const bool scene = g_scene;
+      g_scene = false;
+      const bool shown = DarkRenderPresentMovieFrame(g_uiFrame, g_uiFrameW, g_uiFrameH, g_uiFrameW * 4);
+#ifdef DARK_RT
+      if (!g_rt)
+#endif
+      if (shown) {
+         g_presentPending = true;
+         swap_presented_frame();
+      }
+      g_scene = scene;
+      return;
+   }
    scene_fbo_end();
    const bool deferred = g_deferredPixels != nullptr;
    const void *src = deferred ? g_deferredPixels : g_lastPixels;
