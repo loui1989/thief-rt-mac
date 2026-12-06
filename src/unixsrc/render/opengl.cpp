@@ -192,6 +192,11 @@ void load_gl_settings()
       fprintf(w, "min_light %.2f\n", g_minLight);
       fclose(w);
    }
+   // (testing: the render scale and upscaler for this run only)
+   if (const char *env = getenv("DARK_GL_RENDER_SCALE"))
+      g_renderScale = std::clamp(float(atof(env)), 0.25f, 1.0f);
+   if (const char *env = getenv("DARK_GL_UPSCALER"))
+      g_metalfx = atoi(env) != 0;
    if (const char *env = getenv("THIEF_GL_MIN_LIGHT"))
       g_minLight = std::clamp(float(atof(env)), 0.0f, 0.5f);
    fprintf(stderr, "OpenGL: unlit surfaces lifted to %.0f%% of full light (gl_settings.txt min_light)\n",
