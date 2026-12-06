@@ -309,6 +309,18 @@ void  ectsAnimTxtCheckLoad(IRes *me, BOOL portal_tmap, char *path, int txt_id)
                        name, frame_idx, shrunk, given);
          }
          animData->cnt=frame_idx;
+         if (getenv("DARK_ANIM_TXT_LOG"))
+         {
+            // (each frame as loaded: its picture's size, true colour or not)
+            int i;
+            for (i = 0; i < frame_idx; ++i)
+            {
+               grs_bitmap *bm = (grs_bitmap *) IRes_DataPeek(animData->frame_hnd[i]);
+               fprintf(stderr, "Animated texture %s (%d, %s): frame %d %s: %dx%d type %d flags %x\n", name, txt_id,
+                       portal_tmap ? "world" : "model", i, IRes_GetName(animData->frame_hnd[i]),
+                       bm ? bm->w : -1, bm ? bm->h : -1, bm ? bm->type : -1, bm ? bm->flags : 0);
+            }
+         }
          animData->lock_cnt=1;
          animData->cur=0;
          while (frame_idx<MAX_FRAMES)
