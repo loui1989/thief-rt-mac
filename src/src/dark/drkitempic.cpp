@@ -16,6 +16,9 @@
 #include <palmgr.h>
 #include <tmgr.h>
 #include <restruecolor.h>
+#include <appagg.h>
+#include <resapi.h>
+#include <imgrstyp.h>
 
 #include <drkitempic.h>
 
@@ -59,6 +62,59 @@ struct Texture
 namespace
 {
 bool read_texture(grs_bitmap* bm, Texture& out, const uchar* palette = NULL);
+}
+
+// An image resource as RGBA, by its path ("fam/_ND/Kubtex/Wtudor6c_e": the
+// folder, then the name without its extension), found as the game finds its
+// textures -- the fan mission's, the mods', the game's; any of their image
+// formats (a DDS, a PNG, a PCX). Malloc'd; 0 if there is none.
+extern "C" int DarkImageResourceRGBA(const char* path, unsigned char** rgba, int* w, int* h)
+{
+   *rgba = NULL;
+   *w = *h = 0;
+   if (!path || !*path)
+      return 0;
+   char dir[260], name[260];
+   const char* slash = strrchr(path, '/');
+   if (!slash)
+      slash = strrchr(path, '\\');
+   if (slash)
+   {
+      snprintf(dir, sizeof(dir), "%.*s", int(slash - path), path);
+      snprintf(name, sizeof(name), "%s", slash + 1);
+   }
+   else
+   {
+      dir[0] = 0;
+      snprintf(name, sizeof(name), "%s", path);
+   }
+   IResMan* pResMan = AppGetObj(IResMan);
+   if (!pResMan)
+      return 0;
+   IRes* pRes = IResMan_Bind(pResMan, name, RESTYPE_IMAGE, NULL, dir[0] ? dir : NULL, 0);
+   SafeRelease(pResMan);
+   if (!pRes)
+      return 0;
+   int ok = 0;
+   if (grs_bitmap* bm = (grs_bitmap*)IRes_Lock(pRes))
+   {
+      if (bm->w > 0 && bm->h > 0)
+      {
+         uint32_t* px = (uint32_t*)malloc(size_t(bm->w) * bm->h * 4);
+         if (px && DarkBitmapRGBA(bm, NULL, px))
+         {
+            *rgba = (unsigned char*)px;
+            *w = bm->w;
+            *h = bm->h;
+            ok = 1;
+         }
+         else
+            free(px);
+      }
+      IRes_Unlock(pRes);
+   }
+   SafeRelease(pRes);
+   return ok;
 }
 
 int DarkBitmapRGBA(grs_bitmap* bm, const uchar* palette, uint32_t* rgba)

@@ -722,6 +722,8 @@ void release_name(const char *name)
 
 std::string g_matDir;
 
+extern "C" int DarkImageResourceRGBA(const char *path, unsigned char **rgba, int *w, int *h);   // (drkitempic.cpp)
+
 // a NewDark illum_map, by its resource path: in the fan mission, then the game
 std::vector<uint8_t> *illum_image(const std::string &path, int &w, int &h)
 {
@@ -739,8 +741,18 @@ std::vector<uint8_t> *illum_image(const std::string &path, int &w, int &h)
          if (ok)
             break;
       }
+      if (!ok) {
+         // (Nightdive's are DDS files -- the Tarnished Mirror's lit windows:
+         // found as the game finds its textures)
+         unsigned char *rgba = nullptr;
+         if (DarkImageResourceRGBA(path.c_str(), &rgba, &iw, &ih) && rgba) {
+            px.assign(rgba, rgba + size_t(iw) * ih * 4);
+            free(rgba);
+            ok = true;
+         }
+      }
       if (!ok)
-         fprintf(stderr, "RT: material glow map %s.png not found\n", path.c_str());
+         fprintf(stderr, "RT: material glow map %s not found\n", path.c_str());
       it = s_cache.emplace(path, std::make_pair(std::move(px), std::make_pair(iw, ih))).first;
    }
    w = it->second.second.first;
@@ -816,6 +828,8 @@ void job_name(MatJob &j)
    h ^= uint32_t(j.crevice * 20.0f + 0.5f) * 0xc2b2ae35u;
    if (j.illumStrength > 0)
       h = rtmat::fnv(j.illumMap.data(), j.illumMap.size(), h ^ uint32_t(j.illumStrength * 1000.0f));
+   if (j.glowMap)
+      h ^= 0x1f3d5b79u;   // (its glow map read: a DDS one was missed, its glow guessed)
    if (j.cls->stained && std::max(j.w, j.h) < 256)
       h ^= 0x5c41e2b7u;   // (its maps made from its picture 4x as large)
    if (!j.glass.empty())
