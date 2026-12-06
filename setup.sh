@@ -5,7 +5,7 @@
 #   cd ~/Games/Thief-RT-Mac && bash setup.sh
 #
 # Builds the libraries it needs into deps/ (SDL2, libpng, Squirrel, Ogg Vorbis, FFmpeg for the
-# cutscenes), then the engine from src/, and puts it together as "Thief RT.app" in this folder.
+# cutscenes, RmlUi + Lua + FreeType for the Remastered's menus), then the engine from src/, and puts it together as "Thief RT.app" in this folder.
 # Safe to re-run: only what changed is rebuilt. Logs go to logs/.
 
 set -u
@@ -29,6 +29,9 @@ OGG_TAG="v1.3.5"
 VORBIS_TAG="v1.3.7"
 FFMPEG_TAG="n7.1"
 OPENAL_TAG="1.24.1"
+FT_TAG="VER-2-13-3"
+RMLUI_TAG="6.3"
+LUA_TAG="v5.4.7"
 
 say "Checking tools"
 if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ] && [ -z "${THIEF_RT_NATIVE:-}" ]; then
@@ -104,6 +107,23 @@ if ! built png "$PNG_TAG"; then
   mark png "$PNG_TAG"
 fi
 getsrc squirrel https://github.com/albertodemichelis/squirrel.git "$SQ_TAG"
+# The Remastered's own menus (its RmlUi pages and Lua scripts): RmlUi with its Lua plugin, Lua,
+# and FreeType for their fonts. Optional: without them the classic menus are used.
+KEXUI_ARG=()
+if ! built freetype "$FT_TAG"; then
+  say "Building FreeType (the Remastered menus' fonts)"
+  getsrc freetype https://github.com/freetype/freetype.git "$FT_TAG"
+  { cmake -S deps/src/freetype -B deps/build/freetype "${CM[@]}" -DBUILD_SHARED_LIBS=OFF \
+      -DFT_DISABLE_ZLIB=ON -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON \
+      -DFT_DISABLE_BROTLI=ON &&
+    ninja -C deps/build/freetype -j "$JOBS" install; } >> logs/deps.log 2>&1 && mark freetype "$FT_TAG" ||
+    echo "   (FreeType did not build - see logs/deps.log; the classic menus will be used)"
+fi
+if built freetype "$FT_TAG"; then
+  getsrc rmlui https://github.com/mikke89/RmlUi.git "$RMLUI_TAG"
+  getsrc lua https://github.com/lua/lua.git "$LUA_TAG"
+  KEXUI_ARG=(-DDARK_RMLUI_SOURCE="$ROOT/deps/src/rmlui" -DDARK_LUA_SOURCE="$ROOT/deps/src/lua")
+fi
 getsrc ogg https://github.com/xiph/ogg.git "$OGG_TAG"
 getsrc vorbis https://github.com/xiph/vorbis.git "$VORBIS_TAG"
 
@@ -212,6 +232,7 @@ fi
 say "Configuring the engine"
 cmake -S src -B build "${CM[@]}" -DDARK_SQUIRREL_SOURCE="$ROOT/deps/src/squirrel" \
   -DDARK_OGG_SOURCE="$ROOT/deps/src/ogg" -DDARK_VORBIS_SOURCE="$ROOT/deps/src/vorbis" "${FFMPEG_ARG[@]}" "${RT_ARG[@]}" \
+  "${KEXUI_ARG[@]}" \
   > logs/configure.log 2>&1 || fail "CMake configure (see logs/configure.log)"
 
 say "Building the engine (the first build takes a few minutes)"

@@ -1,0 +1,71 @@
+// The Thief Gold Remastered menus (Nightdive's KEX front end: RmlUi documents,
+// style sheets and Lua scripts from its base.kpf), run by RmlUi in this port.
+//
+// The documents and their scripts are Nightdive's, read from the player's own
+// copy of the Remastered (the installer unpacks them into <game>/kexui). What
+// they ask of the KEX engine -- kex.push_menu, thief.start_game, the data
+// models of saved games, objectives, the shop -- is answered here and by the
+// game (drkkexui.cpp), through the Host hooks below.
+#pragma once
+// (Plain C types only across this header: the game's sources are built with
+// their structures packed (-fpack-struct=1), RmlUi's not.)
+#include <stdint.h>
+
+struct lua_State;
+namespace Rml {
+class Context;
+class ElementDocument;
+} // namespace Rml
+
+namespace kexui {
+
+// Brought up once: false (and the classic menus stay) when the Remastered's
+// menu files or fonts are not there.
+bool Init(const char *root, const char *language = "english");
+void Shutdown();
+bool Ready();
+
+Rml::Context *Context();
+lua_State *Lua();
+
+// A Lua function in one of the tables the documents call (kex, thief, ...).
+// (Functions not registered answer nil, and are logged once.)
+void Register(const char *table, const char *name, int (*fn)(lua_State *));
+void RegisterGlobal(const char *table);   // (a table with no functions yet)
+
+// The page stack (kex.push_menu etc.). Paths are under menu/: "main.rml".
+bool PushMenu(const char *rml);
+bool SwapMenu(const char *rml);
+void PopMenu();
+bool OpenDialog(const char *rml);
+void CloseDialog();
+void CloseAll();
+int MenuDepth();
+const char *TopPath();   // "menu/main.rml"
+bool Showing();          // a page or dialog is up
+
+// A frame: the documents updated and drawn at that size, in RGBA (alpha
+// premultiplied; the menus cover the window, so it is opaque but for any
+// part left uncovered).
+const uint32_t *Render(int width, int height, double seconds);
+
+// Input, in window pixels. Key: an SDL scancode. Returns whether the menus
+// took it.
+void MouseMove(int x, int y, int modifiers);
+void MouseButton(int button, bool down, int modifiers);
+void MouseWheel(float dy, int modifiers);
+bool Key(int sdlScancode, bool down, int modifiers);
+void Text(const char *utf8);
+// modifiers: 1 ctrl, 2 shift, 4 alt, 8 meta
+
+// (kexui_sdl.cpp) SDL's events, and the picture's size for the window
+bool HandleSDLEvent(const void *sdlEvent);
+void FrameSize(int drawableW, int drawableH, int &w, int &h);
+void SetFrameGeometry(int renderW, int renderH, int windowW, int windowH);
+
+// The game's side of the pages' data (kexui_thief.cpp): the campaign's
+// missions (in order, with their titles), for the new game page.
+void ThiefSetCampaign(int count, const int *missions, const char *const *titles);
+void ThiefModelsInit();   // (after Init: the data models the pages bind)
+
+} // namespace kexui

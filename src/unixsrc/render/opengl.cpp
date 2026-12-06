@@ -270,6 +270,12 @@ void scene_fbo_end()
    glReadBuffer(GL_BACK);
 }
 
+// The Remastered menus' picture (DarkRenderSetUIFrame), shown instead of the
+// classic canvas while set.
+static const void *g_uiFrame = nullptr;
+static int g_uiFrameW = 0, g_uiFrameH = 0;
+static bool (*g_uiEventHook)(const void *) = nullptr;
+
 void window_drawable_size(int &w, int &h)
 {
    w = g_clientWidth; h = g_clientHeight;
@@ -2518,6 +2524,9 @@ bool DarkRenderPumpEvents(void)
       motionX = motionY = 0;
    };
    while (SDL_PollEvent(&event)) {
+      // (the Remastered menus, when up, take the input first)
+      if (g_uiEventHook && event.type != SDL_QUIT && event.type != SDL_WINDOWEVENT && g_uiEventHook(&event))
+         continue;
       if (event.type == SDL_MOUSEMOTION) {
          if (g_relativeActive) {
             relativeX += event.motion.xrel;
@@ -2717,6 +2726,16 @@ void DarkRenderSetRelativeMouse(bool enabled)
 static void present_legacy_frame(const void *pixels, int width, int height,
    int rowBytes, int depth, const uint8_t *palette)
 {
+   if (g_uiFrame && !g_scene) {
+      // the Remastered menus' picture, not the classic canvas under it
+      if (pixels) {
+         g_lastPixels = pixels; g_lastPalette = palette; g_lastWidth = width;
+         g_lastHeight = height; g_lastRowBytes = rowBytes; g_lastDepth = depth;
+      }
+      DarkRenderPresentMovieFrame(g_uiFrame, g_uiFrameW, g_uiFrameH, g_uiFrameW * 4);
+      g_presentPending = false;
+      return;
+   }
    if (pixels) {
       g_lastPixels = pixels; g_lastPalette = palette; g_lastWidth = width;
       g_lastHeight = height; g_lastRowBytes = rowBytes; g_lastDepth = depth;
@@ -3027,6 +3046,32 @@ void DarkRenderPresent(const void *pixels, int width, int height, int rowBytes,
    }
    present_legacy_frame(pixels, width, height, rowBytes, depth, palette);
    swap_presented_frame();
+}
+
+void DarkRenderSetUIFrame(const void *rgba, int width, int height)
+{
+   g_uiFrame = rgba;
+   g_uiFrameW = width;
+   g_uiFrameH = height;
+}
+
+void DarkRenderSetUIEventHook(bool (*hook)(const void *sdlEvent))
+{
+   g_uiEventHook = hook;
+}
+
+void DarkRenderGetDrawableSize(int *width, int *height)
+{
+   int w = 0, h = 0;
+   window_drawable_size(w, h);
+   if (width) *width = w;
+   if (height) *height = h;
+}
+
+void DarkRenderGetWindowSize(int *width, int *height)
+{
+   if (width) *width = g_clientWidth;
+   if (height) *height = g_clientHeight;
 }
 
 bool DarkRenderPresentMovieFrame(const void *rgba, int width, int height,

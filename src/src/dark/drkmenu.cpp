@@ -5,6 +5,7 @@
 
 // $Header: r:/t2repos/thief2/src/dark/drkmenu.cpp,v 1.26 2000/02/19 13:09:08 toml Exp $
 #include <drkmenu.h>
+#include <drkkexui.h>
 #include <appagg.h>
 #include <drkpanl.h>
 #include <drkmislp.h>
@@ -717,6 +718,9 @@ static cMainMenu* gpMainMenu = NULL;
 
 void SwitchToMainMenuMode(BOOL push) 
 {
+   // (the Remastered's own main menu, where its menu files are there)
+   if (DarkKexUIShow("main.rml", push))
+      return;
    if (gpMainMenu)
    {
       cAutoIPtr<IPanelMode> panel = gpMainMenu->GetPanelMode(); 
@@ -1162,6 +1166,7 @@ void DarkMenusInit()
    gpSimMenu = new cSimMenu; 
    gpNewGame = new cNewGame; 
    OptionsMenuInit ();
+   DarkKexUIInit();
 
    init_commands(); 
 }
@@ -1173,6 +1178,7 @@ void DarkMenusTerm()
    delete gpMainMenu; 
    delete gpSimMenu; 
    delete gpNewGame;
+   DarkKexUITerm();
    OptionsMenuTerm ();
 }
 

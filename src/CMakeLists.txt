@@ -471,6 +471,50 @@ if(DARK_BUILD_ENGINE)
     target_link_libraries(dark_vorbisfile PUBLIC dark_vorbis)
   endif()
 
+  # The Remastered's own menus (unixsrc/kexui): RmlUi with its Lua plugin,
+  # Lua 5.4 and FreeType. Without them the classic menus are used.
+  set(DARK_RMLUI_SOURCE "" CACHE PATH "RmlUi 6.3 source tree (the Remastered menus)")
+  set(DARK_LUA_SOURCE "" CACHE PATH "Lua 5.4 source tree (the Remastered menus' scripts)")
+  if(DARK_RMLUI_SOURCE AND DARK_LUA_SOURCE)
+    find_package(Freetype)
+    if(FREETYPE_FOUND)
+      file(GLOB dark_lua_sources "${DARK_LUA_SOURCE}/l*.c")
+      list(FILTER dark_lua_sources EXCLUDE REGEX "/(lua|luac|onelua|ltests)[.]c$")
+      add_library(dark_lua STATIC ${dark_lua_sources})
+      target_include_directories(dark_lua PUBLIC "${DARK_LUA_SOURCE}")
+      if(APPLE)
+        target_compile_definitions(dark_lua PRIVATE LUA_USE_MACOSX)
+      else()
+        target_compile_definitions(dark_lua PRIVATE LUA_USE_LINUX)
+      endif()
+      set_target_properties(dark_lua PROPERTIES POSITION_INDEPENDENT_CODE ON)
+      add_library(Lua::Lua INTERFACE IMPORTED)
+      set_target_properties(Lua::Lua PROPERTIES
+        INTERFACE_LINK_LIBRARIES dark_lua
+        INTERFACE_INCLUDE_DIRECTORIES "${DARK_LUA_SOURCE}")
+      set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static dependencies" FORCE)
+      set(RMLUI_LUA_BINDINGS ON CACHE BOOL "" FORCE)
+      set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
+      set(RMLUI_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
+      set(RMLUI_COMPILER_OPTIONS OFF CACHE BOOL "" FORCE)
+      add_subdirectory("${DARK_RMLUI_SOURCE}"
+        "${CMAKE_CURRENT_BINARY_DIR}/dark_rmlui" EXCLUDE_FROM_ALL)
+      add_library(dark_kexui STATIC
+        unixsrc/kexui/kexui.cpp
+        unixsrc/kexui/kexui_raster.cpp
+        unixsrc/kexui/kexui_sdl.cpp
+        unixsrc/kexui/kexui_thief.cpp)
+      target_link_libraries(dark_kexui PUBLIC RmlUi::RmlUi RmlUi::Lua dark_lua)
+      if(TARGET SDL2::SDL2)
+        target_link_libraries(dark_kexui PRIVATE SDL2::SDL2)
+      endif()
+      target_compile_features(dark_kexui PUBLIC cxx_std_17)
+      set(DARK_KEXUI ON)
+    else()
+      message(WARNING "FreeType not found: the Remastered menus are left out")
+    endif()
+  endif()
+
   if(APPLE)
     # ld64 resolves symbols across all static archives without grouping.
     set(DARK_LINK_GROUP_BEGIN)
@@ -502,6 +546,9 @@ if(DARK_BUILD_ENGINE)
       libsrc/input/kbcntry.c
     )
     target_link_libraries(dark_unix_providers PUBLIC dark_engine_packed)
+    if(DARK_KEXUI)
+      target_link_libraries(dark_unix_providers PUBLIC dark_kexui)
+    endif()
     target_link_libraries(dark_unix_providers PUBLIC SDL2::SDL2)
     if(NOT DARK_RT)
       target_sources(dark_unix_providers PRIVATE unixsrc/render/rt_stubs.c)
@@ -544,7 +591,8 @@ if(DARK_BUILD_ENGINE)
       "${CMAKE_CURRENT_SOURCE_DIR}/src/dromed.vcxproj")
     # (ours, not in the Visual Studio project: NewDark's DML patches)
     list(APPEND dark_application_sources
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkdml.cpp")
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkdml.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkkexui.cpp")
 
     # These generated scanners deliberately use the same private helper
     # names. Match the Visual Studio source-level definition for both apps.
@@ -597,6 +645,10 @@ if(DARK_BUILD_ENGINE)
       target_include_directories(dark_game_core BEFORE PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
       )
+      if(DARK_KEXUI)
+        target_compile_definitions(dark_game_core PRIVATE DARK_KEXUI=1)
+        target_link_libraries(dark_game_core PRIVATE dark_kexui)
+      endif()
       if(TARGET dark_vorbisfile)
         target_compile_definitions(dark_game_core PRIVATE
           DARK_HAVE_VORBISFILE=1
