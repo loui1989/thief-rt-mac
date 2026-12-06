@@ -346,7 +346,8 @@ bool DarkCampaignLaunch(const sDarkCampaign& campaign)
    _snprintf(modeArgument, sizeof(modeArgument) - 1, "content=%s",
              campaign.vanilla ? "vanilla" : "configured");
    modeArgument[sizeof(modeArgument) - 1] = '\0';
-   const char* arguments[2] = { modeArgument, NULL };
+   // (straight back to the menus: the start's movies were seen at this start)
+   const char* arguments[3] = { modeArgument, NULL, NULL };
    int count = 1;
    if (!campaign.fmName.empty())
    {
@@ -354,6 +355,7 @@ bool DarkCampaignLaunch(const sDarkCampaign& campaign)
       fmArgument[sizeof(fmArgument) - 1] = '\0';
       arguments[count++] = fmArgument;
    }
+   arguments[count++] = "skip_intro=1";
    const char* directory = campaign.gameDirectory.empty() ? DarkContentBasePath()
                                                           : campaign.gameDirectory.c_str();
    if (!PlatformRelaunchSelf(arguments, count, directory))

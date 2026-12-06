@@ -39,7 +39,7 @@ struct sMission
 };
 std::vector<sMission> g_campaign;     // all of them, in the campaign's order
 std::vector<sMission> g_missions;     // the ones shown (revealed)
-int g_selected = 0;
+int g_selected = -1;   // (-1: not chosen yet)
 Rml::DataModelHandle g_misselModel;
 
 // thief_save: saved games
@@ -130,10 +130,14 @@ void push_missions(lua_State *l, size_t count)
    }
 }
 
+// Thief Gold's campaign starts with the training (mission 1): it and the
+// first mission are open, the first mission chosen. A fan campaign (The
+// Tarnished Mirror: 21 to 24) starts with its first.
+bool campaign_has_training() { return !g_campaign.empty() && g_campaign[0].mission == 1; }
+
 int missel_starting_missions(lua_State *l)
 {
-   // the training and the first mission
-   push_missions(l, getenv("THIEF_ALL_MISSIONS") ? g_campaign.size() : 2);
+   push_missions(l, getenv("THIEF_ALL_MISSIONS") ? g_campaign.size() : campaign_has_training() ? 2 : 1);
    return 1;
 }
 
@@ -160,11 +164,9 @@ int missel_reveal(lua_State *l)
 
 int missel_check_selected(lua_State *)
 {
-   if (g_selected < 0 || g_selected >= int(g_missions.size()))
-      g_selected = 0;
    // (the first real mission, not the training, to start with)
-   if (g_missions.size() > 1 && g_selected == 0)
-      g_selected = 1;
+   if (g_selected < 0 || g_selected >= int(g_missions.size()))
+      g_selected = g_missions.size() > 1 && campaign_has_training() ? 1 : 0;
    dirty_missel("selected");
    return 0;
 }
@@ -662,6 +664,7 @@ const char *ThiefSelectedCampaign() { return g_selectedCampaign.name.c_str(); }
 void ThiefSetCampaign(int count, const int *missions, const char *const *titles)
 {
    g_campaign.clear();
+   g_selected = -1;
    for (int i = 0; i < count; ++i) {
       sMission m;
       m.mission = missions[i];

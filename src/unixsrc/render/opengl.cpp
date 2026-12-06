@@ -71,6 +71,7 @@ struct Texture {
    void *mat{};
    GLuint normal{};
 };
+namespace batch { void flush(); }   // (the game's draws put together: below)
 SDL_Window *g_window;
 SDL_GLContext g_context;
 // The RTGL1 path tracer presents instead of OpenGL (rt_backend_internal.h).
@@ -257,6 +258,7 @@ void scene_fbo_begin()
 
 void scene_fbo_end()
 {
+   batch::flush();
    if (!g_sceneFboOn)
       return;
    g_sceneFboOn = false;
@@ -2119,6 +2121,7 @@ void perf::log_line()
 
 void swap_presented_frame()
 {
+   batch::flush();
 #ifdef DARK_RT
    if (g_rt) {
       if (!g_presentPending) return;
@@ -2277,8 +2280,77 @@ bool draw_vertices(GLenum primitive, const sRenderBackendVertex *vertices,
    return true;
 }
 
+// ---- the game's draws, put together -----------------------------------------
+//
+// The game draws its world a polygon at a time: a big view (The Tarnished
+// Mirror's harbour) was over 10,000 draws a frame, each its own buffer upload
+// and uniforms -- 35 ms of the CPU's, the frame rate in the twenties. Draws in
+// a row with the same textures and state are one draw now (their order kept:
+// the game draws much of its world with the depth test off, painter's order).
+// Anything that changes the state, or draws itself, flushes it first.
+namespace batch {
+struct Key {
+   void *t0 = nullptr, *t1 = nullptr, *normal = nullptr;
+   bool second = false, fog = false, alpha = false, dynOn = false;
+   bool depthCompare = false, depthWrite = false;
+   int blend = 0;
+   uint32_t fogColor = 0;
+   bool operator==(const Key &o) const
+   {
+      return t0 == o.t0 && t1 == o.t1 && normal == o.normal && second == o.second && fog == o.fog &&
+             alpha == o.alpha && dynOn == o.dynOn && fogColor == o.fogColor && blend == o.blend &&
+             depthCompare == o.depthCompare && depthWrite == o.depthWrite;
+   }
+};
+Key g_key;
+std::vector<sRenderBackendVertex> g_verts;
+int g_merged = 0;   // (draws put into others this frame: the counter's)
+bool g_off = getenv("DARK_GL_NO_BATCH") != nullptr;
+
+void flush()
+{
+   if (g_verts.empty())
+      return;
+   // (the game's blend and depth as they were for these draws -- the game
+   // sets them about every polygon, back and forth: they are kept with the
+   // draws, not set as it asks)
+   {
+      const int blend = g_blendMode;
+      const bool dc = g_depthCompare, dw = g_depthWrite;
+      g_blendMode = g_key.blend;
+      g_depthCompare = g_key.depthCompare;
+      g_depthWrite = g_key.depthWrite;
+      apply_blend_state();
+      apply_depth_state();
+      g_blendMode = blend;
+      g_depthCompare = dc;
+      g_depthWrite = dw;
+   }
+   bind_texture(0, static_cast<Texture *>(g_key.t0));
+   bind_texture(1, g_key.second ? static_cast<Texture *>(g_key.t1) : nullptr);
+   glActiveTexture(GL_TEXTURE0);
+   if (g_key.dynOn)
+      dyn::bind_normal(static_cast<Texture *>(g_key.normal));
+   ++perf::g_draws;
+   draw_vertices(GL_TRIANGLES, g_verts.data(), int(g_verts.size()), g_key.second, g_width, g_height, g_key.fog,
+                 g_key.fogColor, g_key.alpha);
+   g_verts.clear();
+}
+
+void add(const Key &k, const sRenderBackendVertex *v, int count)
+{
+   if (!g_verts.empty() && (!(k == g_key) || g_verts.size() + size_t(count) > 60000))
+      flush();
+   else if (!g_verts.empty())
+      ++g_merged;
+   g_key = k;
+   g_verts.insert(g_verts.end(), v, v + count);
+}
+} // namespace batch
+
 void clear_depth()
 {
+   batch::flush();
    glDepthMask(GL_TRUE);
    glClear(GL_DEPTH_BUFFER_BIT);
    glDepthMask(g_depthWrite ? GL_TRUE : GL_FALSE);
@@ -2299,6 +2371,7 @@ void write_u32(FILE *file, uint32_t value)
 
 bool capture_frame(const char *path)
 {
+   batch::flush();
    int captureWidth = g_clientWidth, captureHeight = g_clientHeight;
    SDL_GL_GetDrawableSize(g_window, &captureWidth, &captureHeight);
 #define g_clientWidth captureWidth
@@ -2758,6 +2831,7 @@ void DarkRenderSetRelativeMouse(bool enabled)
 static void present_legacy_frame(const void *pixels, int width, int height,
    int rowBytes, int depth, const uint8_t *palette)
 {
+   batch::flush();
    if (g_uiFrame && !g_scene) {
       // the Remastered menus' picture, not the classic canvas under it
       if (pixels) {
@@ -3082,6 +3156,7 @@ void load_progress(const char *stage)
 void DarkRenderPresent(const void *pixels, int width, int height, int rowBytes,
                        int depth, const uint8_t *palette)
 {
+   batch::flush();
    if (g_applicationFrameDepth > 0) {
       // Cursor save-under and the end-of-frame page flip can both flush the
       // same stable display canvas. Retain only its final state; uploading
@@ -3185,6 +3260,7 @@ void DarkRenderGetWindowSize(int *width, int *height)
 bool DarkRenderPresentMovieFrame(const void *rgba, int width, int height,
                                  int rowBytes)
 {
+   batch::flush();
 #ifdef DARK_RT
    if (g_rt) {
       if (!rgba || width <= 0 || height <= 0 || rowBytes < width * 4)
@@ -3307,20 +3383,25 @@ int RenderBackendBeginFrame(void)
    perf::frame_begin();
    g_scene=true;++g_sceneGeneration;return 1;
 }
-void RenderBackendEndFrame(void) { if (!g_rt) glFlush(); }
-void RenderBackendDeactivateScene(void) { if (!g_rt) scene_fbo_end(); g_scene=false;set_swap_interval(0); }
+void RenderBackendEndFrame(void) { if (!g_rt) { batch::flush(); glFlush(); } }
+void RenderBackendDeactivateScene(void) { if (!g_rt) { batch::flush(); scene_fbo_end(); } g_scene=false;set_swap_interval(0); }
 void RenderBackendClearDepth(void)
 {
    if (g_context) clear_depth();
 }
-void RenderBackendSetDepth(int compare, int write) { g_depthCompare=compare!=0;g_depthWrite=write!=0;if(!g_rt)apply_depth_state(); }
+void RenderBackendSetDepth(int compare, int write)
+{
+   g_depthCompare=compare!=0;g_depthWrite=write!=0;
+   // (OpenGL's set with the draws: batch::flush; the batching off, now)
+   if(!g_rt && batch::g_off)apply_depth_state();
+}
 void RenderBackendSetBlend(int mode)
 {
    g_blendMode=mode;
 #ifdef DARK_RT
    if (g_rt) { darkrt::SetBlend(mode); return; }
 #endif
-   apply_blend_state();
+   if (batch::g_off) apply_blend_state();
 }
 void RenderBackendSetAlphaTest(int enabled)
 {
@@ -3333,6 +3414,8 @@ void RenderBackendSetSampler(int level, int wrap, int smooth)
 {
    if (level < 0 || level >= 2) return;
    if (g_rt) return;
+   if (g_samplerWrap[level] != (wrap != 0) || g_samplerSmooth[level] != (smooth != 0))
+      batch::flush();
    g_samplerWrap[level]=wrap!=0;g_samplerSmooth[level]=smooth!=0;
    Texture *texture=static_cast<Texture*>(g_textures[level]);if(texture)bind_texture(level,texture);
 }
@@ -3343,6 +3426,7 @@ void *RenderBackendCreateTexture(int width,int height,const void *rgba,int rowBy
    if (g_rt) return darkrt::CreateTexture(width,height,rgba,rowBytes);
 #endif
    if(width<=0||height<=0||!rgba||rowBytes<width*4)return nullptr;
+   batch::flush();
    std::vector<uint8_t> storage;
    const void *pixels=tight_texture_pixels(width,height,rgba,rowBytes,storage);
    Texture *t=new Texture; glGenTextures(1,&t->name); t->width=width;t->height=height; glBindTexture(GL_TEXTURE_2D,t->name);
@@ -3361,6 +3445,7 @@ int RenderBackendUpdateTexture(void *handle,int width,int height,const void *rgb
    if (!g_context || !texture || width <= 0 || height <= 0 || !rgba ||
        rowBytes < width * 4)
       return 0;
+   batch::flush();
    // (new pixels: its bump map made again, for a picture of its own)
    if (texture->mat || texture->normal)
       dyn::texture_gone(texture);
@@ -3424,7 +3509,7 @@ void RenderBackendDestroyTexture(void *handle) {
 #ifdef DARK_RT
    if (g_rt) { darkrt::DestroyTexture(handle); return; }
 #endif
-   Texture*t=static_cast<Texture*>(handle);if(!t)return;for(void*&bound:g_textures)if(bound==t)bound=nullptr;
+   Texture*t=static_cast<Texture*>(handle);if(!t)return;batch::flush();for(void*&bound:g_textures)if(bound==t)bound=nullptr;
    dyn::texture_gone(t);
    glDeleteTextures(1,&t->name);delete t; }
 void RenderBackendBindTexture(int level,void *texture) {
@@ -3437,13 +3522,33 @@ int RenderBackendDraw(int primitive,const sRenderBackendVertex *vertices,int cou
 #ifdef DARK_RT
    if(g_rt) return darkrt::Draw(primitive,vertices,count,g_width,g_height,rt_viewport_rect());
 #endif
-   if(!g_context||!vertices||count<=0)return 0; bind_texture(0,static_cast<Texture*>(g_textures[0]));
-   bind_texture(1,second?static_cast<Texture*>(g_textures[1]):nullptr);
-   glActiveTexture(GL_TEXTURE0);
+   if(!g_context||!vertices||count<=0)return 0;
    GLenum p=primitive==kRenderBackendLines?GL_LINES:primitive==kRenderBackendPoints?GL_POINTS:GL_TRIANGLES;
    // (capturing: a model's draws kept, not drawn; anything else -- the
    // particles queued before, an elemental's flames -- drawn as ever)
    if (dyn::g_collect && dyn::g_curObj) { dyn::collect(vertices,count,second!=0,primitive); return 1; }
+   if (p == GL_TRIANGLES && count % 3 == 0 && !batch::g_off) {
+      batch::Key k;
+      k.t0 = g_textures[0];
+      k.second = second != 0;
+      k.t1 = second ? g_textures[1] : nullptr;
+      k.fog = g_fog != 0;
+      k.fogColor = k.fog ? g_fogColor : 0;
+      k.alpha = g_alphaTest != 0;
+      k.dynOn = dyn::uNormal >= 0 && dyn::g_active;
+      k.normal = k.dynOn && second ? g_textures[0] : nullptr;
+      k.blend = g_blendMode;
+      k.depthCompare = g_depthCompare;
+      k.depthWrite = g_depthWrite;
+      batch::add(k, vertices, count);
+      return 1;
+   }
+   batch::flush();
+   apply_blend_state();
+   apply_depth_state();
+   bind_texture(0,static_cast<Texture*>(g_textures[0]));
+   bind_texture(1,second?static_cast<Texture*>(g_textures[1]):nullptr);
+   glActiveTexture(GL_TEXTURE0);
    if (dyn::uNormal >= 0 && dyn::g_active) dyn::bind_normal(second ? static_cast<Texture*>(g_textures[0]) : nullptr);
    ++perf::g_draws;
    return draw_vertices(p,vertices,count,second!=0,g_width,g_height,g_fog,
@@ -3481,6 +3586,7 @@ void RenderBackendSetDynamicLights(const sRenderBackendLight *lights, int count,
 {
    if (!g_context || g_rt)
       return;
+   batch::flush();
    if (camera)
       dyn::camera(camera);
 #ifdef DARK_RT
@@ -3621,11 +3727,15 @@ void RenderBackendSetDynamicLights(const sRenderBackendLight *lights, int count,
 }
 void RenderBackendDynamicViewEnd(void)
 {
-   if (g_context && !g_rt)
+   if (g_context && !g_rt) {
+      batch::flush();
       dyn::view_end();
+   }
 }
 void RenderBackendCaptureObjects(int on)
 {
+   if (g_context && !g_rt)
+      batch::flush();
    dyn::g_collect = on && g_context && !g_rt && dyn::g_active && dyn::g_shadows;
    if (!dyn::g_collect)
       dyn::g_curObj = 0;

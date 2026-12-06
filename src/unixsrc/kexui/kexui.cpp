@@ -487,6 +487,13 @@ bool virtual_file(const std::string &rel, std::string &out)
       const size_t head = out.find("</head>");
       if (head != std::string::npos)
          out.insert(head, "<style>campaign_detail img.noimage { display: none; }</style>\n");
+      // (Select, clicked: the campaign chosen in the list, as Return does --
+      // theirs is a picture of the key only)
+      const size_t ret = out.find("kscan_return", out.find("<campaign_actions>"));
+      const size_t act = ret == std::string::npos ? ret : out.rfind("<campaign_action", ret);
+      if (act != std::string::npos && out.compare(act, 17, "<campaign_actions") != 0)
+         out.insert(act + strlen("<campaign_action"),
+                    " onclick=\"local e = document:QuerySelector('campaign.selected'); if e then campaign.select(e) end\"");
       return true;
    }
    if (rel == "menu/options_thiefrt.rml") {
