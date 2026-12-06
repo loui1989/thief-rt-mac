@@ -277,6 +277,11 @@ eDoorStatus <- { kDoorClosed = 0, kDoorOpen = 1, kDoorClosing = 2, kDoorOpening 
 eGoalState <- { kGoalIncomplete = 0, kGoalComplete = 1, kGoalInactive = 2, kGoalFailed = 3 };
 eTweqType <- { kTweqTypeScale = 0, kTweqTypeRotate = 1, kTweqTypeJoints = 2, kTweqTypeModels = 3, kTweqTypeDelete = 4, kTweqTypeEmitter = 5, kTweqTypeFlicker = 6, kTweqTypeLock = 7, kTweqTypeAll = 8, kTweqTypeNull = 9 };
 eTweqDirection <- { kTweqDirForward = 0, kTweqDirReverse = 1 };
+eTweqOperation <- { kTweqOpKillAll = 0, kTweqOpRemoveTweq = 1, kTweqOpHaltTweq = 2, kTweqOpStatusQuo = 3, kTweqOpSlayAll = 4, kTweqOpFrameEvent = 5 };
+eAIScriptAlertLevel <- { kNoAlert = 0, kLowAlert = 1, kModerateAlert = 2, kHighAlert = 3 };
+eAIActionResult <- { kActionDone = 0, kActionFailed = 1, kActionNotAttempted = 2 };
+eAITeam <- { kAIT_Good = 0, kAIT_Neutral = 1, kAIT_Bad1 = 2, kAIT_Bad2 = 3, kAIT_Bad3 = 4, kAIT_Bad4 = 5, kAIT_Bad5 = 6, kAIT_NumTeams = 7 };
+eFrobLoc <- { kFrobLocWorld = 0, kFrobLocInv = 1, kFrobLocTool = 2, kFrobLocNone = 3 };
 eTweqDo <- { kTweqDoDefault = 0, kTweqDoActivate = 1, kTweqDoHalt = 2, kTweqDoReset = 3, kTweqDoContinue = 4, kTweqDoForward = 5, kTweqDoReverse = 6 };
 eSlayResult <- { kSlayNormal = 0, kSlayNoEffect = 1, kSlayTerminate = 2, kSlayDestroy = 3 };
 eDamageResult <- { kDamageTerminate = 0, kDamageNoWound = 1, kDamageWound = 2, kDamageSlay = 3 };
