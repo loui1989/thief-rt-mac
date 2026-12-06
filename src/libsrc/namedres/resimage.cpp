@@ -105,9 +105,117 @@ static char* ReadWholeStream(IStore* pStore, const char* fileName, long* pSize)
 	return text;
 }
 
+// A render pass's picture, by its path as the material gives it: relative to
+// the material's folder ("../../materials/noise.png" beside
+// bitmap/txt16/wat00: materials/noise), lower case, no extension.
+static void PassTexturePath(const char* imagePath, const char* given, char* out, size_t size)
+{
+	char raw[200];
+	snprintf(raw, sizeof(raw), "%s", given[0] == '"' ? given + 1 : given);
+	if (char* q = strchr(raw, '"')) *q = 0;
+	for (char* c = raw; *c; ++c)
+		*c = *c == '\\' ? '/' : (char)tolower((unsigned char)*c);
+	char joined[400];
+	const char* slash = strrchr(imagePath, '/');
+	if (raw[0] == '/' || !slash)
+		snprintf(joined, sizeof(joined), "%s", raw[0] == '/' ? raw + 1 : raw);
+	else
+		snprintf(joined, sizeof(joined), "%.*s/%s", (int)(slash - imagePath), imagePath, raw);
+	// "a/b/../../c" -> "c"
+	char* parts[32];
+	int n = 0;
+	char* save = nullptr;
+	for (char* p = strtok_r(joined, "/", &save); p && n < 32; p = strtok_r(nullptr, "/", &save))
+	{
+		if (!strcmp(p, "."))
+			continue;
+		if (!strcmp(p, ".."))
+		{
+			if (n > 0) --n;
+			continue;
+		}
+		parts[n++] = p;
+	}
+	out[0] = 0;
+	for (int i = 0; i < n; ++i)
+	{
+		strncat(out, parts[i], size - strlen(out) - 1);
+		if (i + 1 < n)
+			strncat(out, "/", size - strlen(out) - 1);
+	}
+	char* dot = strrchr(out, '.');
+	char* last = strrchr(out, '/');
+	if (dot && (!last || dot > last))
+		*dot = 0;
+}
+
+static int PassBlendFactor(const char* f)
+{
+	// 0 ZERO, 1 ONE, 2 SRC_ALPHA, 3 INV_SRC_ALPHA, 4 DST_COLOR, 5 SRC_COLOR, -1 other
+	if (!_stricmp(f, "ZERO")) return 0;
+	if (!_stricmp(f, "ONE")) return 1;
+	if (!_stricmp(f, "SRC_ALPHA")) return 2;
+	if (!_stricmp(f, "INVSRC_ALPHA") || !_stricmp(f, "INV_SRC_ALPHA") || !_stricmp(f, "ONE_MINUS_SRC_ALPHA")) return 3;
+	if (!_stricmp(f, "DST_COLOR")) return 4;
+	if (!_stricmp(f, "SRC_COLOR")) return 5;
+	return -1;
+}
+
+static void ParsePassLine(sResImageInfo* info, sResMatPass* pass, const char* key, const char* line)
+{
+	char a[200] = "", b[200] = "", c[200] = "", d[200] = "";
+	const int n = sscanf(line + strlen(key), "%199s %199s %199s %199s", a, b, c, d);
+	if (!_stricmp(key, "texture") && n >= 1)
+	{
+		if (!_stricmp(a, "$TEXTURE"))
+			pass->texture[0] = 0;
+		else
+			PassTexturePath(info->name, a, pass->texture, sizeof(pass->texture));
+	}
+	else if (!_stricmp(key, "blend") && n >= 2)
+	{
+		const int src = PassBlendFactor(a), dst = PassBlendFactor(b);
+		if (dst == 0 && src == 1)
+			pass->blend = kResMatOpaque;
+		else if (dst == 1 && src == 4)
+			pass->blend = kResMatBrighten;
+		else if (dst == 1)
+			pass->blend = kResMatAdd;
+		else if ((src == 4 && dst == 0) || (src == 0 && dst == 5))
+			pass->blend = kResMatMultiply;
+		else
+			pass->blend = kResMatAlpha;
+	}
+	else if (!_stricmp(key, "alpha") && n >= 1)
+		pass->alpha = (float)atof(a);
+	else if (!_stricmp(key, "rgb") && n >= 3)
+	{
+		pass->rgb[0] = (float)atof(a);
+		pass->rgb[1] = (float)atof(b);
+		pass->rgb[2] = (float)atof(c);
+	}
+	else if (!_stricmp(key, "uv_source") && n >= 1)
+		pass->environment = !_stricmp(a, "ENVIRONMENT");
+	else if (!_stricmp(key, "uv_mod") && n >= 2)
+	{
+		if (!_stricmp(a, "SCROLL"))
+		{
+			pass->scrollU = (float)atof(b);
+			pass->scrollV = n >= 3 ? (float)atof(c) : 0.0f;
+		}
+		else if (!_stricmp(a, "SCALE"))
+		{
+			pass->scaleU = (float)atof(b);
+			pass->scaleV = n >= 3 ? (float)atof(c) : pass->scaleU;
+		}
+		else if (!_stricmp(a, "SPIN"))
+			pass->spin = (float)atof(b);
+	}
+}
+
 // NewDark's material file: the parameters the engine acts on. .ifdef/.ifndef
 // take DX6 (false here) or a $config var (taken as not set); render passes
-// ("render_pass { ... }") are skipped.
+// ("render_pass { ... }"): their pictures, blends and moving UVs.
 static void ParseMaterialFile(IStore* pStore, const char* fileName, sResImageInfo* info, int depth)
 {
 	long size = 0;
@@ -116,6 +224,8 @@ static void ParseMaterialFile(IStore* pStore, const char* fileName, sResImageInf
 		return;
 	info->hasMaterial = 1;
 	int skipDepth = 0, condDepth = 0, braces = 0;
+	sResMatPass* pass = nullptr;   // a render pass being read
+	bool passOpening = false;      // "render_pass", its { to come
 	char* save = nullptr;
 	for (char* line = strtok_r(text, "\r\n", &save); line; line = strtok_r(nullptr, "\r\n", &save))
 	{
@@ -161,11 +271,56 @@ static void ParseMaterialFile(IStore* pStore, const char* fileName, sResImageInf
 			continue;
 		// render passes: their contents are not the base surface's
 		const bool inPass = braces > 0;
+		const int was = braces;
 		for (const char* c = line; *c; ++c)
 			braces += *c == '{' ? 1 : *c == '}' ? -1 : 0;
 		if (braces < 0) braces = 0;
-		if (inPass || braces > 0 || !strcmp(key, "render_pass"))
+		if (!_stricmp(key, "render_pass"))
+		{
+			pass = nullptr;
+			if (info->passCount < RES_MAT_MAX_PASSES)
+			{
+				pass = &info->passes[info->passCount++];
+				memset(pass, 0, sizeof(*pass));
+				pass->alpha = 1.0f;
+				pass->rgb[0] = pass->rgb[1] = pass->rgb[2] = 1.0f;
+				pass->scaleU = pass->scaleV = 1.0f;
+				pass->blend = kResMatOpaque;
+			}
+			passOpening = braces == 0;
 			continue;
+		}
+		if (passOpening && key[0] == '{')
+		{
+			passOpening = false;
+			// ("{ texture x" on one line)
+			if (pass && line[1])
+			{
+				char k2[64] = "";
+				const char* rest = line + 1;
+				while (*rest == ' ' || *rest == '\t') ++rest;
+				if (sscanf(rest, "%63s", k2) == 1)
+					ParsePassLine(info, pass, k2, rest);
+			}
+			continue;
+		}
+		if (inPass && pass && was == 1)
+		{
+			ParsePassLine(info, pass, key, line);
+			continue;
+		}
+		if (inPass || braces > 0)
+		{
+			// (another block -- a composite_pass -- not the pass before it)
+			if (braces == 0 || !inPass) pass = nullptr;
+			continue;
+		}
+		pass = nullptr;
+		if (!_stricmp(key, "render_material_only") && n >= 2)
+		{
+			info->materialOnly = atoi(a) != 0;
+			continue;
+		}
 		if (!_stricmp(key, "include") && n >= 2 && depth < 4)
 		{
 			// in the same relative path
@@ -239,6 +394,40 @@ static void NoteImageInfo(const grs_bitmap* bm, IStore* pStore, const char* name
 	// magnified four times over, a flicker between the dials and plain metal.
 	if (!info->hasMaterial)
 	{
+		// a bitmap's frames numbered without an underscore (wat00 .. wat12):
+		// the first's material is theirs (its passes)
+		{
+			char stem[200];
+			snprintf(stem, sizeof(stem), "%s", mtl);
+			char* ext = strrchr(stem, '.');
+			char* e = ext ? ext : stem + strlen(stem);
+			char* d0 = e;
+			while (d0 > stem && d0[-1] >= '0' && d0[-1] <= '9')
+				--d0;
+			if (d0 < e && d0 > stem && d0[-1] != '_' && d0[-1] != '/' && d0[-1] != '\\')
+			{
+				const int digits = (int)(e - d0);
+				char first[220];
+				snprintf(first, sizeof(first), "%.*s%0*d.mtl", (int)(d0 - stem), stem, digits, 0);
+				if (_stricmp(first, mtl) != 0)
+				{
+					sResImageInfo* base = (sResImageInfo*)calloc(1, sizeof(sResImageInfo));
+					if (base)
+					{
+						base->tileU = base->tileV = 1.0f;
+						snprintf(base->name, sizeof(base->name), "%s", info->name);
+						ParseMaterialFile(pStore, first, base, 0);
+						if (base->hasMaterial && base->passCount > 0)
+						{
+							info->passCount = base->passCount;
+							info->materialOnly = base->materialOnly;
+							memcpy(info->passes, base->passes, sizeof(info->passes));
+						}
+						free(base);
+					}
+				}
+			}
+		}
 		char* us = strrchr(mtl, '_');
 		const char* d = us ? us + 1 : nullptr;
 		bool digits = d && *d;
@@ -248,6 +437,7 @@ static void NoteImageInfo(const grs_bitmap* bm, IStore* pStore, const char* name
 		{
 			sResImageInfo base = {};
 			base.tileU = base.tileV = 1.0f;
+			snprintf(base.name, sizeof(base.name), "%s", info->name);
 			strcpy(us, ".mtl");
 			ParseMaterialFile(pStore, mtl, &base, 0);
 			if (base.hasMaterial)
@@ -256,6 +446,12 @@ static void NoteImageInfo(const grs_bitmap* bm, IStore* pStore, const char* name
 				info->terrainScaleH = base.terrainScaleH;
 				info->tileU = base.tileU;
 				info->tileV = base.tileV;
+				if (base.passCount > 0 && !info->passCount)
+				{
+					info->passCount = base.passCount;
+					info->materialOnly = base.materialOnly;
+					memcpy(info->passes, base.passes, sizeof(info->passes));
+				}
 			}
 		}
 	}
@@ -273,6 +469,26 @@ extern "C" int ResImageMaterialAnim(const void* bitmap, int* rate, int* flags, i
 	*flags = info.aniFlags;
 	*force = info.forceAniSettings;
 	return 1;
+}
+
+// the material file's render passes (resmatpass.h)
+extern "C" int ResImageMaterialPasses(const void* bitmap, sResMatPass* out, int max, int* materialOnly)
+{
+	if (materialOnly)
+		*materialOnly = 0;
+	sResImageInfo* info = (sResImageInfo*)malloc(sizeof(sResImageInfo));
+	if (!info)
+		return 0;
+	int n = 0;
+	if (ResImageInfoFind(bitmap, info) && info->passCount > 0)
+	{
+		n = info->passCount < max ? info->passCount : max;
+		memcpy(out, info->passes, sizeof(sResMatPass) * (size_t)n);
+		if (materialOnly)
+			*materialOnly = info->materialOnly;
+	}
+	free(info);
+	return n;
 }
 
 // the material file's tile_factor as a UV scale (1, 1: none)

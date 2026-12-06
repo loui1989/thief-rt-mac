@@ -80,6 +80,9 @@ void RenderBackendClearDepth(void);
 void RenderBackendSetDepth(int compareEnabled, int writeEnabled);
 void RenderBackendSetBlend(int blendMode);
 void RenderBackendSetAlphaTest(int enabled);
+// (as last set: a material pass puts them back)
+int RenderBackendGetBlend(void);
+int RenderBackendGetAlphaTest(void);
 void RenderBackendSetSampler(int level, int wrap, int smooth);
 void RenderBackendSetFog(int enabled, uint32_t rgb);
 

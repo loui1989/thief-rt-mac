@@ -3440,6 +3440,8 @@ void RenderBackendSetBlend(int mode)
 #endif
    if (batch::g_off) apply_blend_state();
 }
+int RenderBackendGetBlend(void) { return g_blendMode; }
+int RenderBackendGetAlphaTest(void) { return g_alphaTest; }
 void RenderBackendSetAlphaTest(int enabled)
 {
    g_alphaTest=enabled;

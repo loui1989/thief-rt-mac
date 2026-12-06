@@ -16,6 +16,9 @@
 
 #include <texture.h>
 #include <render_backend.h>
+#include <resmatpass.h>
+#include <string.h>
+#include <time.h>
 #ifdef DARK_RT
 #include <render_rt.h>
 // r3d's camera-to-world transform (libsrc/r3d/block.c)
@@ -622,11 +625,184 @@ static void *modern_texture_or_white(int n, int stage)
    return g_ModernWhiteTexture;
 }
 
+// ---- NewDark material passes (resmatpass.h) --------------------------------
+//
+// A texture's .mtl may draw it as layers ("render_pass" blocks): The
+// Tarnished Mirror's flowing water is its picture three times over, added on,
+// each layer scrolling its own way, with a noise picture's glimmer over them.
+// Drawn here after (or, render_material_only, instead of) the game's own draw
+// of it, for the OpenGL renderer; the path tracer draws such water as water
+// (g_RenderRTMaterialFlow).
+
+typedef struct sModernPasses
+{
+   int count, only;
+   sResMatPass p[RES_MAT_MAX_PASSES];
+} sModernPasses;
+
+static sModernPasses *modern_pass_of[LGD3D_MAX_TEXTURES];
+static const void *modern_pass_checked[LGD3D_MAX_TEXTURES];
+static const sModernPasses *modern_passes;   // the bound texture's, or NULL
+// the texture being drawn has moving layers (flowing water): for the path tracer
+int g_RenderRTMaterialFlow = 0;
+
+static const sModernPasses *modern_passes_for(int n)
+{
+   const void *bm;
+   sResMatPass tmp[RES_MAT_MAX_PASSES];
+   int count, only = 0;
+   if (n < 0 || n >= LGD3D_MAX_TEXTURES)
+      return NULL;
+   bm = g_ModernBitmaps[n];
+   if (!bm)
+      return NULL;
+   if (modern_pass_checked[n] == bm)
+      return modern_pass_of[n];
+   modern_pass_checked[n] = bm;
+   if (modern_pass_of[n]) {
+      free(modern_pass_of[n]);
+      modern_pass_of[n] = NULL;
+   }
+   count = ResImageMaterialPasses(bm, tmp, RES_MAT_MAX_PASSES, &only);
+   if (count > 0) {
+      sModernPasses *m = (sModernPasses *)malloc(sizeof(sModernPasses));
+      if (m) {
+         m->count = count;
+         m->only = only;
+         memcpy(m->p, tmp, sizeof(sResMatPass) * count);
+         modern_pass_of[n] = m;
+      }
+   }
+   return modern_pass_of[n];
+}
+
+// a pass's own picture (materials/noise), loaded once
+extern int DarkImageResourceRGBA(const char *path, unsigned char **rgba, int *w, int *h);
+static void *modern_pass_texture(const char *path)
+{
+   static struct { char path[96]; void *tex; int tried; } s_cache[32];
+   static int s_count = 0;
+   int i;
+   unsigned char *rgba = NULL;
+   int w = 0, h = 0;
+   for (i = 0; i < s_count; ++i)
+      if (!strcmp(s_cache[i].path, path))
+         return s_cache[i].tex;
+   if (s_count >= 32)
+      return NULL;
+   i = s_count++;
+   strncpy(s_cache[i].path, path, sizeof(s_cache[i].path) - 1);
+   s_cache[i].tex = NULL;
+   if (DarkImageResourceRGBA(path, &rgba, &w, &h) && rgba) {
+#ifdef DARK_RT
+      RenderRTTextureSource(NULL);
+#endif
+      s_cache[i].tex = RenderBackendCreateTexture(w, h, rgba, w * 4);
+      free(rgba);
+   } else
+      fprintf(stderr, "GL: material pass picture %s not found\n", path);
+   return s_cache[i].tex;
+}
+
+static double modern_seconds(void)
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+// the bound texture is drawn by its passes alone
+static int modern_passes_only(void)
+{
+#ifdef DARK_RT
+   if (RenderRTActive())
+      return 0;
+#endif
+   return modern_passes && modern_passes->only;
+}
+
+static void *modern_texture_or_white(int n, int stage);
+
+static void modern_draw_passes(const sRenderBackendVertex *base, int count)
+{
+   const sModernPasses *m = modern_passes;
+   sRenderBackendVertex *v;
+   int k, i, blend0, alpha0;
+   double t;
+#ifdef DARK_RT
+   if (RenderRTActive())
+      return;
+#endif
+   if (!m || count < 3)
+      return;
+   v = (sRenderBackendVertex *)temp_malloc(count * sizeof(*v));
+   if (!v)
+      return;
+   blend0 = RenderBackendGetBlend();
+   alpha0 = RenderBackendGetAlphaTest();
+   t = fmod(modern_seconds(), 3600.0);
+   RenderBackendSetAlphaTest(0);
+   RenderBackendSetSampler(0, TRUE, TRUE);
+   for (k = 0; k < m->count; ++k) {
+      const sResMatPass *p = &m->p[k];
+      void *tex = NULL;
+      float ou, ov, ang, cs, sn, alpha = p->alpha;
+      int opaque;
+      if (p->environment)
+         continue;   // (a reflection's: not drawn)
+      if (p->texture[0]) {
+         tex = modern_pass_texture(p->texture);
+         if (!tex)
+            continue;
+         RenderBackendBindTexture(0, tex);
+      }
+      opaque = p->blend == kResMatOpaque;
+      if (opaque && !m->only)
+         opaque = 0;   // (over the game's own draw: as a layer)
+      RenderBackendSetBlend(opaque ? kRenderBackendBlendOpaque :
+                            p->blend == kResMatMultiply ? kRenderBackendBlendMultiply :
+                            p->blend == kResMatAlpha || p->blend == kResMatOpaque ? kRenderBackendBlendAlpha :
+                            kRenderBackendBlendAdd);
+      RenderBackendSetDepth(zcompare, opaque ? zwrite : FALSE);
+      if (p->blend == kResMatBrighten)
+         alpha *= 0.5f;   // (the picture under it made brighter: as a gentler glow added on)
+      ou = (float)fmod(p->scrollU * t, 1.0);
+      ov = (float)fmod(p->scrollV * t, 1.0);
+      ang = (float)fmod(p->spin * t, 1.0) * 6.2831853f;
+      cs = cosf(ang);
+      sn = sinf(ang);
+      for (i = 0; i < count; ++i) {
+         float u = base[i].u0 * p->scaleU, w = base[i].v0 * p->scaleV;
+         v[i] = base[i];
+         if (p->spin != 0.0f) {
+            const float du = u - 0.5f, dv = w - 0.5f;
+            u = 0.5f + du * cs - dv * sn;
+            w = 0.5f + du * sn + dv * cs;
+         }
+         v[i].u0 = u + ou;
+         v[i].v0 = w + ov;
+         v[i].r *= p->rgb[0];
+         v[i].g *= p->rgb[1];
+         v[i].b *= p->rgb[2];
+         v[i].a = opaque ? 1.0f : v[i].a * alpha;
+      }
+      RenderBackendDraw(kRenderBackendTriangles, v, count, FALSE);
+      if (tex)
+         RenderBackendBindTexture(0, modern_texture_or_white(tex_id, 0));
+   }
+   RenderBackendSetDepth(zcompare, zwrite);
+   RenderBackendSetBlend(blend0);
+   RenderBackendSetAlphaTest(alpha0);
+   RenderBackendSetSampler(0, lgd3d_get_texture_wrapping(0), TRUE);
+   temp_free(v);
+}
+
 static void doPolySetup(int n)
 {
    int trans = 0;
    Flush();
    modern_uv_scale[0] = modern_uv_scale[1] = 1.0f;
+   modern_passes = n == TDRV_ID_SOLID ? NULL : modern_passes_for(n);
    if (n == TDRV_ID_SOLID) {
       RenderBackendBindTexture(0, g_ModernWhiteTexture);
    } else {
@@ -760,8 +936,18 @@ static BOOL ModernCapture(int primitive, int count, const sRenderBackendVertex *
       }
    }
    if (kept) {
+      int p;
       g_RenderRTShadowOnly = pass;
+      // (moving layers of the picture itself: flowing water, as water)
+      g_RenderRTMaterialFlow = 0;
+      if (modern_passes)
+         for (p = 0; p < modern_passes->count; ++p)
+            if (!modern_passes->p[p].texture[0] && !modern_passes->p[p].environment &&
+                (modern_passes->p[p].scrollU != 0.0f || modern_passes->p[p].scrollV != 0.0f ||
+                 modern_passes->p[p].spin != 0.0f))
+               g_RenderRTMaterialFlow = 1;
       RenderRTDrawWorld(primitive, out, xyz, kept);
+      g_RenderRTMaterialFlow = 0;
       g_RenderRTShadowOnly = 0;
    }
    }
@@ -778,8 +964,12 @@ static void ModernSubmitList(int primitive, int n, const sLgd3dVertex *src)
    int i;
    sRenderBackendVertex *dst=(sRenderBackendVertex *)temp_malloc(n*sizeof(*dst));
    for(i=0;i<n;++i) ModernConvertVertex(&dst[i],&src[i]);
-   if (!ModernCapture(primitive,n,dst,src,NULL,FALSE))
-      RenderBackendDraw(primitive,dst,n,FALSE);
+   if (!ModernCapture(primitive,n,dst,src,NULL,FALSE)) {
+      if (!(primitive == kRenderBackendTriangles && modern_passes_only()))
+         RenderBackendDraw(primitive,dst,n,FALSE);
+      if (primitive == kRenderBackendTriangles)
+         modern_draw_passes(dst,n);
+   }
    temp_free(dst);
 }
 
@@ -794,8 +984,11 @@ static void ModernSubmitFan(int n, const sLgd3dVertex *src)
       ModernConvertVertex(&dst[j++],&src[i-1]);
       ModernConvertVertex(&dst[j++],&src[i]);
    }
-   if (!ModernCapture(kRenderBackendTriangles,count,dst,src,NULL,TRUE))
-      RenderBackendDraw(kRenderBackendTriangles,dst,count,FALSE);
+   if (!ModernCapture(kRenderBackendTriangles,count,dst,src,NULL,TRUE)) {
+      if (!modern_passes_only())
+         RenderBackendDraw(kRenderBackendTriangles,dst,count,FALSE);
+      modern_draw_passes(dst,count);
+   }
    temp_free(dst);
 }
 
@@ -819,8 +1012,11 @@ static void ModernSubmitIndexed(int count,const ushort *indices,const sLgd3dVert
    if (!dst)
       return;
    for(i=0;i<count;++i)ModernConvertVertex(&dst[i],&src[indices[i]]);
-   if (!ModernCapture(kRenderBackendTriangles,count,dst,src,indices,FALSE))
-      RenderBackendDraw(kRenderBackendTriangles,dst,count,FALSE);
+   if (!ModernCapture(kRenderBackendTriangles,count,dst,src,indices,FALSE)) {
+      if (!modern_passes_only())
+         RenderBackendDraw(kRenderBackendTriangles,dst,count,FALSE);
+      modern_draw_passes(dst,count);
+   }
    if (dst != s_big)
       temp_free(dst);
 }

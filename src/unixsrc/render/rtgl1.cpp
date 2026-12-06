@@ -97,6 +97,7 @@ extern "C" int g_RenderRTCaptureVertices = 0;
 extern "C" int g_RenderRTEmissiveSprite = 0;
 extern "C" int g_RenderRTCaptureCalls = 0, g_RenderRTCaptureDropped = 0;
 extern "C" int g_RenderRTShadowOnly = 0;
+extern "C" int g_RenderRTMaterialFlow;   // (lgd3d/render.c: the texture's material moves layers of it)
 extern "C" int g_mdDebugObj, g_mdDebugLeft;   // (md render.c: an inspected object's faces logged)
 
 namespace {
@@ -8907,6 +8908,31 @@ void RenderRTDrawWorld(int primitive, const sRenderBackendVertex *v, const float
    if (tex && tex->polished && g_cfg.polish && g_cfg.materials && !sprite && !g_RenderRTShadowOnly &&
        !(prim.flags & (RG_MESH_PRIMITIVE_TRANSLUCENT | RG_MESH_PRIMITIVE_ALPHA_TESTED)))
       prim.flags |= RG_MESH_PRIMITIVE_POLISHED;
+
+   // Flowing water drawn by an object (its texture's NewDark material moves
+   // layers of its picture: The Tarnished Mirror's BigFlow, a river's surface
+   // as a flat picture): lying flat, the path tracer's water -- reflecting,
+   // refracting -- as the world's water is (render.c: g_RenderRTMaterialFlow).
+   if (g_RenderRTMaterialFlow && !sprite && !g_RenderRTShadowOnly && g_cfg.water == 1 && count >= 3) {
+      const float *a = prim.verts[0].position, *b = prim.verts[1].position, *c = prim.verts[2].position;
+      const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+      const float n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+      const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+      if (len > 1e-8f && std::fabs(n[2]) / len > 0.8f) {
+         prim.flags &= ~RgMeshPrimitiveFlags(RG_MESH_PRIMITIVE_TRANSLUCENT | RG_MESH_PRIMITIVE_ALPHA_TESTED);
+         prim.flags |= RG_MESH_PRIMITIVE_WATER | RG_MESH_PRIMITIVE_NO_SHADOW;
+         prim.emissive = 0.0f;
+         for (RgPrimitiveVertex &d : prim.verts)
+            d.color = pack_color(1, 1, 1, 1);
+         static std::unordered_set<uint32_t> s_told;
+         if (g_currentObject && s_told.insert(g_currentObject).second) {
+            char on[128];
+            RenderRTGameObjectName(g_currentObject, on, sizeof(on));
+            fprintf(stderr, "RT: %s (object %u): flowing water (its material), drawn as water\n", on,
+                    unsigned(g_currentObject));
+         }
+      }
+   }
 
    // a camera-facing bitmap object: seen, but it must not shadow anything
    if (g_currentObject && g_currentNoShadow && !g_RenderRTShadowOnly)

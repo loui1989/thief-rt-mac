@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <resmatpass.h>
+
 struct sResImageInfo
 {
    char  name[160];        // the image's path from its resource root: "fam/mech/dal01"
@@ -28,6 +30,9 @@ struct sResImageInfo
    char  illumMap[160];    // its glow map, resource path (no extension)
    int   forceOpaque;
    int   terrainScaleW, terrainScaleH;   // 0: not given
+   int   materialOnly;     // render_material_only (1: the passes alone)
+   int   passCount;        // render passes (resmatpass.h)
+   sResMatPass passes[RES_MAT_MAX_PASSES];
 };
 
 namespace resimginfo
