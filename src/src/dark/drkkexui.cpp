@@ -95,6 +95,7 @@ void DarkRenderOptionChange(int row, int dir);
 const char* DarkRenderOptionsTitle(void);
 void DarkRenderSetUIFrame(const void* rgba, int width, int height);
 void DarkRenderSetTestPageQuery(const char* (*topPage)(void));
+void DarkRenderSetTestFinder(bool (*find)(const char* what, float* fx, float* fy));
 void DarkRenderSetFocusHook(void (*hook)(bool focused));
 bool DarkRenderSetFullscreen(bool enabled);
 void DarkRenderSetUIEventHook(bool (*hook)(const void* sdlEvent));
@@ -1553,6 +1554,7 @@ BOOL DarkKexUIInit(void)
    mods_scan();
    mods_send();
    DarkRenderSetTestPageQuery([]() -> const char* { return kexui::Showing() ? kexui::TopPath() : ""; });
+   DarkRenderSetTestFinder(kexui::TestFindElement);
    DarkRenderSetFocusHook([](bool focused) {
       g_windowFocused = focused;
       apply_master_volume();

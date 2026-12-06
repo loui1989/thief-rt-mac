@@ -26,6 +26,7 @@ void DarkRenderSetUIFrame(const void *rgba, int width, int height);
 void DarkRenderSetFocusHook(void (*hook)(bool focused));
 // (a test run: the menus' page shown, for its log -- testdriver.h)
 void DarkRenderSetTestPageQuery(const char *(*topPage)(void));
+void DarkRenderSetTestFinder(bool (*find)(const char *what, float *fx, float *fy));
 void DarkRenderSetUIEventHook(bool (*hook)(const void *sdlEvent));
 void DarkRenderGetDrawableSize(int *width, int *height);
 void DarkRenderGetWindowSize(int *width, int *height);

@@ -37,6 +37,9 @@ struct State
    Clock::time_point start;
    std::string dir;
    const char *(*page)(void) = nullptr;
+   bool (*find)(const char *, float *, float *) = nullptr;
+   std::string waitPage, waitText;
+   Clock::time_point waitUntil;
 };
 
 State &st()
@@ -187,12 +190,28 @@ bool Windowed(int &width, int &height)
 }
 
 void SetPageQuery(const char *(*topPage)(void)) { st().page = topPage; }
+void SetFinder(bool (*find)(const char *what, float *fx, float *fy)) { st().find = find; }
 
 void Tick(SDL_Window *w)
 {
    State &s = st();
    if (!s.on || s.next >= s.steps.size() || Clock::now() < s.resume)
       return;
+   if (!s.waitText.empty()) {
+      float fx, fy;
+      const bool there = s.find && s.find(s.waitText.c_str(), &fx, &fy);
+      if (!there && Clock::now() < s.waitUntil)
+         return;
+      say(there ? "text shown" : "text not shown", s.waitText);
+      s.waitText.clear();
+   }
+   if (!s.waitPage.empty()) {
+      const char *page = s.page ? s.page() : nullptr;
+      if (!(page && s.waitPage == page) && Clock::now() < s.waitUntil)
+         return;
+      say(page && s.waitPage == page ? "page reached" : "page not reached", s.waitPage);
+      s.waitPage.clear();
+   }
    // the steps up to the next wait, now
    while (s.next < s.steps.size() && Clock::now() >= s.resume) {
       const std::string step = s.steps[s.next++];
@@ -201,6 +220,30 @@ void Tick(SDL_Window *w)
       const std::string arg = colon == std::string::npos ? "" : step.substr(colon + 1);
       if (verb == "wait") {
          s.resume = Clock::now() + std::chrono::milliseconds(long(atof(arg.c_str()) * 1000));
+         return;
+      }
+      if (verb == "waittext") {
+         const size_t c = arg.rfind(':');
+         s.waitText = c == std::string::npos ? arg : arg.substr(0, c);
+         s.waitUntil = Clock::now() + std::chrono::seconds(c == std::string::npos ? 60 : atoi(arg.c_str() + c + 1));
+         return;
+      }
+      if (verb == "waitpage") {
+         const size_t c = arg.rfind(':');
+         s.waitPage = c == std::string::npos ? arg : arg.substr(0, c);
+         s.waitUntil = Clock::now() + std::chrono::seconds(c == std::string::npos ? 60 : atoi(arg.c_str() + c + 1));
+         return;
+      }
+      if (verb == "clicktext" || verb == "dclicktext") {
+         float fx = 0, fy = 0;
+         if (s.find && s.find(arg.c_str(), &fx, &fy)) {
+            char at[64];
+            snprintf(at, sizeof(at), "%.1f,%.1f", fx * 1920.0f, fy * 1080.0f);
+            mouse(w, at, verb == "clicktext" ? 1 : 2);
+            say(verb.c_str(), arg + " at " + at);
+         } else
+            say("not found", arg);
+         s.resume = Clock::now() + std::chrono::milliseconds(150);
          return;
       }
       if (verb == "click" || verb == "dclick" || verb == "move") {

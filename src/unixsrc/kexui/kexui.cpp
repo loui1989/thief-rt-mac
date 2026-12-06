@@ -828,6 +828,65 @@ bool ReadData(const std::string &path, std::string &out)
 
 SoftwareRenderer &Renderer() { return g_renderer; }
 
+// (a test run: where something is on the page shown, as fractions of the
+// picture -- its text, or #its id -- testdriver.h's "clicktext")
+namespace {
+std::string plain_text(Rml::Element *e)
+{
+   std::string rml = e->GetInnerRML(), out;
+   bool tag = false;
+   for (char c : rml) {
+      if (c == '<')
+         tag = true;
+      else if (c == '>')
+         tag = false;
+      else if (!tag)
+         out += char(tolower((unsigned char)c));
+   }
+   const size_t a = out.find_first_not_of(" \t\r\n"), b = out.find_last_not_of(" \t\r\n");
+   return a == std::string::npos ? "" : out.substr(a, b - a + 1);
+}
+
+Rml::Element *find_in(Rml::Element *e, const std::string &want, bool byId)
+{
+   if (!e || !e->IsVisible())
+      return nullptr;
+   // (the deepest, then the first in the page: a button's own text, not its frame's)
+   for (int i = 0; i < e->GetNumChildren(); ++i)
+      if (Rml::Element *hit = find_in(e->GetChild(i), want, byId))
+         return hit;
+   if (byId ? e->GetId() == want : plain_text(e) == want)
+      return e;
+   return nullptr;
+}
+} // namespace
+
+bool TestFindElement(const char *what, float *fx, float *fy)
+{
+   if (!g_ready || !what || !*what || g_pages.empty())
+      return false;
+   const bool byId = what[0] == '#';
+   std::string want = byId ? what + 1 : what;
+   if (!byId)
+      for (char &c : want)
+         c = c == '_' ? ' ' : char(tolower((unsigned char)c));
+   for (auto it = g_pages.rbegin(); it != g_pages.rend(); ++it) {
+      Rml::Element *hit = find_in(it->doc, want, byId);
+      if (!hit)
+         continue;
+      const Rml::Vector2f at = hit->GetAbsoluteOffset(Rml::BoxArea::Border);
+      const Rml::Vector2f size = hit->GetBox().GetSize(Rml::BoxArea::Border);
+      const Rml::Vector2i dims = g_context->GetDimensions();
+      if (dims.x <= 0 || dims.y <= 0)
+         return false;
+      *fx = (at.x + size.x / 2) / dims.x;
+      *fy = (at.y + size.y / 2) / dims.y;
+      return true;
+   }
+   return false;
+}
+
+
 bool Ready() { return g_ready; }
 
 void SetAudioVolumes(float music, float sound) { AudioVolumes(music, sound); }

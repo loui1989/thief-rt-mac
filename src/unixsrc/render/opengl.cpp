@@ -3141,6 +3141,11 @@ void DarkRenderSetTestPageQuery(const char *(*topPage)(void))
    testdriver::SetPageQuery(topPage);
 }
 
+void DarkRenderSetTestFinder(bool (*find)(const char *what, float *fx, float *fy))
+{
+   testdriver::SetFinder(find);
+}
+
 void DarkRenderSetUIEventHook(bool (*hook)(const void *sdlEvent))
 {
    g_uiEventHook = hook;

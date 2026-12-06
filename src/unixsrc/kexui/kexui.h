@@ -113,6 +113,8 @@ struct BindHooks
    void (*clear)(const char *command);
 };
 void SetBindHooks(const BindHooks &hooks);
+// (a test run: where an element with that text -- or #id -- is, 0..1 across and down)
+bool TestFindElement(const char *what, float *fx, float *fy);
 void BindCaptureDone();
 bool BindCapturing();   // (the next key is the binder's: the menus let it by)
 // The Vault's films: played by the game's own player (a full path)
