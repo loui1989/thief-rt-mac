@@ -3048,6 +3048,49 @@ void DarkRenderPresent(const void *pixels, int width, int height, int rowBytes,
    swap_presented_frame();
 }
 
+int DarkRenderOptionRows(void)
+{
+#ifdef DARK_RT
+   if (g_rt) return darkrt::PanelRowCount();
+#endif
+   return glpanel::kRows;
+}
+
+const char *DarkRenderOptionLabel(int row)
+{
+#ifdef DARK_RT
+   if (g_rt) return darkrt::PanelRowLabel(row);
+#endif
+   return row >= 0 && row < glpanel::kRows ? glpanel::label(row) : "";
+}
+
+const char *DarkRenderOptionValue(int row)
+{
+#ifdef DARK_RT
+   if (g_rt) return darkrt::PanelRowValue(row);
+#endif
+   static std::string text;
+   text = row >= 0 && row < glpanel::kRows ? glpanel::value(row) : std::string();
+   return text.c_str();
+}
+
+void DarkRenderOptionChange(int row, int dir)
+{
+#ifdef DARK_RT
+   if (g_rt) { darkrt::PanelRowChange(row, dir); return; }
+#endif
+   if (row >= 0 && row < glpanel::kRows)
+      glpanel::change(row, dir);
+}
+
+const char *DarkRenderOptionsTitle(void)
+{
+#ifdef DARK_RT
+   if (g_rt) return "Path tracer";
+#endif
+   return "OpenGL";
+}
+
 void DarkRenderSetUIFrame(const void *rgba, int width, int height)
 {
    g_uiFrame = rgba;

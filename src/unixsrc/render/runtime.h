@@ -25,3 +25,11 @@ void DarkRenderSetUIFrame(const void *rgba, int width, int height);
 void DarkRenderSetUIEventHook(bool (*hook)(const void *sdlEvent));
 void DarkRenderGetDrawableSize(int *width, int *height);
 void DarkRenderGetWindowSize(int *width, int *height);
+// The renderer's own settings (the path tracer's panel, or OpenGL's), for the
+// Remastered's option pages: the rows, their names, their values as text, a
+// step either way (saved at once). Title: "Path tracer" or "OpenGL".
+int DarkRenderOptionRows(void);
+const char *DarkRenderOptionLabel(int row);
+const char *DarkRenderOptionValue(int row);
+void DarkRenderOptionChange(int row, int dir);
+const char *DarkRenderOptionsTitle(void);

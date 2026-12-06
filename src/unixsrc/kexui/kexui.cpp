@@ -1,6 +1,7 @@
 // The Thief Gold Remastered menus, run by RmlUi (kexui.h).
 #include "kexui.h"
 #include "kexui_raster.h"
+#include "kexui_internal.h"
 
 #include <RmlUi/Core.h>
 #include <RmlUi/Lua.h>
@@ -31,6 +32,7 @@ double g_time = 0.0;
 Rml::Context *g_context = nullptr;
 SoftwareRenderer g_renderer;
 std::map<std::string, std::string> g_strings;   // "main:newGame" -> "New Game"
+std::map<std::string, std::string> g_anySection; // "newGame" -> its first section's
 int g_modifiers = 0;
 Image g_cursor;
 int g_mouseX = -1, g_mouseY = -1;
@@ -99,24 +101,183 @@ public:
    void GetClipboardText(Rml::String &text) override { text.clear(); }
 };
 
+// A file the pages read: theirs as it is, theirs changed a little (the options
+// tabs, one more), or one of ours made here (the "Thief RT" options page).
+struct Handle
+{
+   std::string data;
+   size_t pos = 0;
+};
+
+std::string read_all(const std::string &path)
+{
+   std::string text;
+   if (FILE *f = fopen(path.c_str(), "rb")) {
+      char buf[65536];
+      size_t n;
+      while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+         text.append(buf, n);
+      fclose(f);
+   }
+   return text;
+}
+
+bool virtual_file(const std::string &rel, std::string &out);
+
+// ---- the Remastered's own archives, read where they are --------------------
+
+// A .kpf is a zip whose files are stored as they are (none compressed): its
+// table of contents, then each file read straight out of it.
+class Kpf
+{
+public:
+   explicit Kpf(const std::string &path) : m_path(path)
+   {
+      FILE *f = fopen(path.c_str(), "rb");
+      if (!f)
+         return;
+      fseeko(f, 0, SEEK_END);
+      const off_t size = ftello(f);
+      const off_t tail = std::min<off_t>(size, 65557);
+      std::vector<unsigned char> end(size_t(tail), 0);
+      fseeko(f, size - tail, SEEK_SET);
+      if (fread(end.data(), 1, end.size(), f) != end.size()) {
+         fclose(f);
+         return;
+      }
+      long eocd = -1;
+      for (long i = long(end.size()) - 22; i >= 0; --i)
+         if (end[i] == 0x50 && end[i + 1] == 0x4b && end[i + 2] == 5 && end[i + 3] == 6) {
+            eocd = i;
+            break;
+         }
+      if (eocd < 0) {
+         fclose(f);
+         return;
+      }
+      const uint32_t cdSize = le32(&end[eocd + 12]), cdOffset = le32(&end[eocd + 16]);
+      std::vector<unsigned char> cd(cdSize);
+      fseeko(f, cdOffset, SEEK_SET);
+      if (fread(cd.data(), 1, cd.size(), f) != cd.size()) {
+         fclose(f);
+         return;
+      }
+      fclose(f);
+      for (size_t p = 0; p + 46 <= cd.size() && le32(&cd[p]) == 0x02014b50;) {
+         const uint16_t method = le16(&cd[p + 10]);
+         const uint32_t csize = le32(&cd[p + 20]), usize = le32(&cd[p + 24]);
+         const uint16_t nlen = le16(&cd[p + 28]), xlen = le16(&cd[p + 30]), clen = le16(&cd[p + 32]);
+         const uint32_t local = le32(&cd[p + 42]);
+         std::string name(reinterpret_cast<const char *>(&cd[p + 46]), nlen);
+         if (method == 0 && csize == usize) {
+            std::string key = name;
+            std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+            m_entries[key] = Entry{local, usize};
+         }
+         p += 46 + nlen + xlen + clen;
+      }
+   }
+   bool Read(const std::string &rel, std::string &out) const
+   {
+      std::string key = rel;
+      std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+      auto it = m_entries.find(key);
+      if (it == m_entries.end())
+         return false;
+      FILE *f = fopen(m_path.c_str(), "rb");
+      if (!f)
+         return false;
+      unsigned char hdr[30];
+      bool ok = fseeko(f, it->second.local, SEEK_SET) == 0 && fread(hdr, 1, 30, f) == 30 &&
+                le32(hdr) == 0x04034b50;
+      if (ok) {
+         fseeko(f, off_t(it->second.local) + 30 + le16(hdr + 26) + le16(hdr + 28), SEEK_SET);
+         out.resize(it->second.size);
+         ok = fread(&out[0], 1, out.size(), f) == out.size();
+      }
+      fclose(f);
+      return ok;
+   }
+   bool Has(const std::string &rel) const
+   {
+      std::string key = rel;
+      std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+      return m_entries.count(key) != 0;
+   }
+
+private:
+   struct Entry
+   {
+      uint32_t local, size;
+   };
+   static uint32_t le32(const unsigned char *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (uint32_t(p[3]) << 24); }
+   static uint16_t le16(const unsigned char *p) { return uint16_t(p[0] | (p[1] << 8)); }
+   std::string m_path;
+   std::map<std::string, Entry> m_entries;
+};
+
+std::string g_source;   // the Remastered's folder (the installer wrote it down)
+std::vector<std::unique_ptr<Kpf>> g_kpfs;
+bool g_kpfsOpen = false;
+
+void open_source()
+{
+   if (g_kpfsOpen)
+      return;
+   g_kpfsOpen = true;
+   // <game>/.thief-rt-remastered, beside <game>/kexui
+   std::string mark = read_all(g_root + "/../.thief-rt-remastered");
+   while (!mark.empty() && (mark.back() == '\n' || mark.back() == '\r' || mark.back() == ' '))
+      mark.pop_back();
+   if (const char *env = getenv("THIEF_REMASTERED_SOURCE"))
+      mark = env;
+   if (mark.empty())
+      return;
+   g_source = mark;
+   for (const char *name : {"base.kpf", "thiefee.kpf", "t1vault.kpf"}) {
+      struct stat st;
+      const std::string p = g_source + "/" + name;
+      if (stat(p.c_str(), &st) == 0)
+         g_kpfs.emplace_back(new Kpf(p));
+   }
+}
+
 class Files : public Rml::FileInterface
 {
 public:
    Rml::FileHandle Open(const Rml::String &path) override
    {
-      FILE *f = fopen(Full(path).c_str(), "rb");
-      return Rml::FileHandle(f);
+      std::string rel = path;
+      while (!rel.empty() && (rel[0] == '/' || rel[0] == '\\'))
+         rel.erase(0, 1);
+      Handle *h = new Handle;
+      if (!ReadData(path, h->data)) {
+         delete h;
+         return 0;
+      }
+      return Rml::FileHandle(h);
    }
-   void Close(Rml::FileHandle file) override { fclose(reinterpret_cast<FILE *>(file)); }
+   void Close(Rml::FileHandle file) override { delete reinterpret_cast<Handle *>(file); }
    size_t Read(void *buffer, size_t size, Rml::FileHandle file) override
    {
-      return fread(buffer, 1, size, reinterpret_cast<FILE *>(file));
+      Handle *h = reinterpret_cast<Handle *>(file);
+      const size_t n = std::min(size, h->data.size() - std::min(h->pos, h->data.size()));
+      memcpy(buffer, h->data.data() + h->pos, n);
+      h->pos += n;
+      return n;
    }
    bool Seek(Rml::FileHandle file, long offset, int origin) override
    {
-      return fseek(reinterpret_cast<FILE *>(file), offset, origin) == 0;
+      Handle *h = reinterpret_cast<Handle *>(file);
+      long base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? long(h->pos) : long(h->data.size());
+      const long to = base + offset;
+      if (to < 0 || to > long(h->data.size()))
+         return false;
+      h->pos = size_t(to);
+      return true;
    }
-   size_t Tell(Rml::FileHandle file) override { return size_t(ftell(reinterpret_cast<FILE *>(file))); }
+   size_t Tell(Rml::FileHandle file) override { return reinterpret_cast<Handle *>(file)->pos; }
+   size_t Length(Rml::FileHandle file) override { return reinterpret_cast<Handle *>(file)->data.size(); }
 
    static std::string Full(const std::string &path)
    {
@@ -130,6 +291,112 @@ public:
 
 System g_system;
 Files g_files;
+
+// ---- the renderer's settings as an options page of theirs ----------------
+
+const char *g_portTitle = "Thief RT";
+PortRowCount g_portCount = nullptr;
+PortRowText g_portLabel = nullptr, g_portValue = nullptr;
+PortRowChange g_portChange = nullptr;
+
+std::string escape_rml(const std::string &in)
+{
+   std::string out;
+   for (char c : in) {
+      if (c == '<') out += "&lt;";
+      else if (c == '>') out += "&gt;";
+      else if (c == '&') out += "&amp;";
+      else out += c;
+   }
+   return out;
+}
+
+bool virtual_file(const std::string &rel, std::string &out)
+{
+   if (rel == "menu/tpl_options.rml") {
+      // their options tabs, and one more at the right: the renderer's own
+      out = read_all(g_root + "/" + rel);
+      const std::string anchor = "<options_tbutton class=\"audio\"";
+      const size_t at = out.find(anchor);
+      if (g_portCount && at != std::string::npos) {
+         const size_t end = out.find("</options_tbutton>", at);
+         if (end != std::string::npos) {
+            const std::string tab = "\n                <options_tbutton class=\"thiefrt\" "
+                                    "onclick=\"options.menu('options_thiefrt.rml')\">Thief RT</options_tbutton>";
+            out.insert(end + strlen("</options_tbutton>"), tab);
+         }
+      }
+      const size_t head = out.find("</head>");
+      if (head != std::string::npos)
+         out.insert(head, "    <style>\n        options_tbutton.thiefrt { left: 1195dp; width: 160dp; font-size: 18pt; }\n"
+                          "        kex_cicon.right { pointer-events: none; }\n"
+                          "    </style>\n    ");
+      return true;
+   }
+   if (rel == "menu/vault/vault_folder.rml") {
+      // (its items: what each is, and what choosing one does -- the
+      // Remastered's own code did these from outside the page)
+      out = read_all(g_root + "/" + rel);
+      const std::string item = "<vault_menu_item data-for=\"vault_menu_items\"";
+      const size_t at = out.find(item);
+      if (at != std::string::npos)
+         out.insert(at + item.size(),
+                    " data-attr-kex-vault-type=\"it.type\""
+                    " onclick=\"kex_vault.activate(tonumber(element.attributes.ptr))\""
+                    " onfocus=\"kex_vault.hover(tonumber(element.attributes.ptr))\""
+                    " onmouseover=\"kex_vault.hover(tonumber(element.attributes.ptr))\"");
+      return true;
+   }
+   if (rel == "menu/mods.rml") {
+      // (a mod with no picture: none, rather than an empty box)
+      out = read_all(g_root + "/" + rel);
+      const std::string img = "<img class=\"mod_image\"";
+      const size_t at = out.find(img);
+      if (at != std::string::npos)
+         out.insert(at + 5, "data-class-noimage=\"selected_mod.image_url == ''\" ");
+      const size_t head = out.find("</head>");
+      if (head != std::string::npos)
+         out.insert(head, "<style>img.noimage { display: none; }</style>\n");
+      return true;
+   }
+   if (rel == "menu/dialog_campaigns.rml") {
+      // (a campaign with no picture: none, rather than an empty box)
+      out = read_all(g_root + "/" + rel);
+      const std::string img = "<img data-attr-src=\"selected_campaign.image_url\"";
+      const size_t at = out.find(img);
+      if (at != std::string::npos)
+         out.insert(at + 5, "data-class-noimage=\"selected_campaign.image_url == ''\" ");
+      const size_t head = out.find("</head>");
+      if (head != std::string::npos)
+         out.insert(head, "<style>campaign_detail img.noimage { display: none; }</style>\n");
+      return true;
+   }
+   if (rel == "menu/options_thiefrt.rml") {
+      out = "<rml>\n<head>\n<link type=\"text/template\" href=\"tpl_options.rml\" />\n<style>\n"
+            "options_tbutton.thiefrt { color: var(--button-active-color); }\n"
+            "label.sub kex_label { padding-left: 36dp; }\n"
+            "kex_portrow { tab-index: auto; nav: auto; margin-top: 10dp; position: relative; display: block;"
+            " width: 560dp; height: 58dp; }\n"
+            "kex_portrow carouselvalue { width: 470dp; font-size: 15pt; }\n"
+            "</style>\n</head>\n<body template=\"options\" data-model=\"thief_options\">\n";
+      out += "<options_header>" + escape_rml(g_portTitle) + "</options_header>\n";
+      const int n = g_portCount ? g_portCount() : 0;
+      for (int i = 0; i < n; ++i) {
+         std::string label = g_portLabel ? g_portLabel(i) : "";
+         const bool sub = label.rfind("  ", 0) == 0;
+         while (!label.empty() && label[0] == ' ')
+            label.erase(0, 1);
+         char id[32];
+         snprintf(id, sizeof(id), "portrow%d", i);
+         out += std::string("<label for=\"") + id + "\"" + (sub ? " class=\"sub\"" : "") + "><kex_label>" +
+                escape_rml(label) + "</kex_label><kex_portrow id=\"" + id + "\" row=\"" + std::to_string(i) +
+                "\"></kex_portrow></label>\n";
+      }
+      out += "</body>\n</rml>\n";
+      return true;
+   }
+   return false;
+}
 
 // ---- the language's strings -----------------------------------------------
 
@@ -210,6 +477,7 @@ void load_strings(const std::string &path)
       else if (sec == "rmlui")
          sec.clear();
       g_strings[sec.empty() ? key : sec + ":" + key] = value;
+      g_anySection.emplace(key, value);
    }
 }
 
@@ -335,7 +603,10 @@ int kex_get_document_from_top(lua_State *l)
    int seen = 0;
    for (auto it = g_pages.rbegin(); it != g_pages.rend(); ++it)
       if (seen++ == n) {
+         // (as theirs: a table, its document in .document)
+         lua_newtable(l);
          Rml::Lua::LuaType<Rml::Element>::push(l, it->doc, false);
+         lua_setfield(l, -2, "document");
          return 1;
       }
    lua_pushnil(l);
@@ -350,7 +621,27 @@ int kex_cvar_get(lua_State *l)
       lua_pushnil(l);
    return 1;
 }
-int kex_reload_all_documents(lua_State *) { return 0; }
+// kex.animate(element, property, value, seconds): their credits' roll
+int kex_animate(lua_State *l)
+{
+   Rml::Element *e = Rml::Lua::LuaType<Rml::Element>::check(l, 1);
+   const char *name = luaL_checkstring(l, 2), *value = luaL_checkstring(l, 3);
+   const double seconds = luaL_optnumber(l, 4, 1.0);
+   if (!e)
+      return 0;
+   Rml::PropertyDictionary d;
+   if (!Rml::StyleSheetSpecification::ParsePropertyDeclaration(d, name, value))
+      return 0;
+   for (const auto &p : d.GetProperties())
+      e->Animate(Rml::StyleSheetSpecification::GetPropertyName(p.first), p.second, seconds);
+   return 0;
+}
+
+int kex_reload_all_documents(lua_State *)
+{
+   RequestReload();
+   return 0;
+}
 
 } // namespace
 
@@ -363,10 +654,103 @@ std::string Translate(const std::string &token)
    auto it = g_strings.find(token.substr(1));
    if (it != g_strings.end())
       return it->second;
+   // (a bare $key in no section's name: the achievements' -- KEX finds it)
+   if (token.find(':') == std::string::npos) {
+      it = g_anySection.find(token.substr(1));
+      if (it != g_anySection.end())
+         return it->second;
+   }
    return token;
 }
 
+std::string Clean(const std::string &path)
+{
+   std::string p = path;
+   const size_t q = p.find('?');
+   if (q != std::string::npos)
+      p.erase(q);
+   std::replace(p.begin(), p.end(), '\\', '/');
+   while (!p.empty() && p[0] == '/')
+      p.erase(0, 1);
+   return p;
+}
+
+std::string DiskFile(const std::string &path)
+{
+   const std::string rel = Clean(path);
+   if (rel.empty() || rel.find("..") != std::string::npos)
+      return "";
+   if (exists(g_root + "/" + rel))
+      return g_root + "/" + rel;
+   open_source();
+   if (!g_source.empty() && exists(g_source + "/" + rel))
+      return g_source + "/" + rel;
+   return "";
+}
+
+bool ReadData(const std::string &path, std::string &out)
+{
+   const std::string rel = Clean(path);
+   if (virtual_file(rel, out))
+      return true;
+   const std::string disk = DiskFile(rel);
+   if (!disk.empty()) {
+      struct stat st;
+      if (stat(disk.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+         out = read_all(disk);
+         return true;
+      }
+   }
+   open_source();
+   for (const auto &k : g_kpfs)
+      if (k->Read(rel, out))
+         return true;
+   return false;
+}
+
 bool Ready() { return g_ready; }
+
+void SetAudioVolumes(float music, float sound) { AudioVolumes(music, sound); }
+
+void SetPortOptions(const char *title, PortRowCount count, PortRowText label, PortRowText value,
+                    PortRowChange change)
+{
+   g_portTitle = title ? title : "Thief RT";
+   g_portCount = count;
+   g_portLabel = label;
+   g_portValue = value;
+   g_portChange = change;
+}
+
+int PortRows() { return g_portCount ? g_portCount() : 0; }
+static bool g_reload = false;
+void RequestReload() { g_reload = true; }
+
+static std::string g_language = "english";
+const char *Language() { return g_language.c_str(); }
+void SetLanguage(const char *language)
+{
+   if (!language || !*language || g_language == language)
+      return;
+   std::map<std::string, std::string> keep, keepAny;
+   keep.swap(g_strings);
+   keepAny.swap(g_anySection);
+   load_strings(g_root + "/localization/loc_" + language + ".txt");
+   if (g_strings.empty()) {
+      g_strings.swap(keep);
+      g_anySection.swap(keepAny);
+      return;
+   }
+   g_language = language;
+   RequestReload();
+}
+const char *PortValue(int row) { return g_portValue ? g_portValue(row) : ""; }
+void PortChange(int row, int dir)
+{
+   if (g_portChange)
+      g_portChange(row, dir);
+}
+const char *Root() { return g_root.c_str(); }
 Rml::Context *Context() { return g_context; }
 lua_State *Lua() { return g_ready ? L() : nullptr; }
 
@@ -395,7 +779,7 @@ bool Init(const char *rootPath, const char *languageName)
       fprintf(stderr, "Remastered menus: %s/menu/main.rml not there - the classic menus\n", root.c_str());
       return false;
    }
-   g_renderer.resolve = [](const std::string &src) { return Files::Full(src); };
+   g_renderer.read = [](const std::string &src, std::string &out) { return ReadData(src, out); };
    Rml::SetSystemInterface(&g_system);
    Rml::SetFileInterface(&g_files);
    Rml::SetRenderInterface(&g_renderer);
@@ -406,8 +790,11 @@ bool Init(const char *rootPath, const char *languageName)
    Rml::Lua::Initialise();
 
    load_strings(root + "/localization/loc_" + language + ".txt");
-   if (g_strings.empty() && language != "english")
+   g_language = language;
+   if (g_strings.empty() && language != "english") {
       load_strings(root + "/localization/loc_english.txt");
+      g_language = "english";
+   }
 
    // the faces the style sheets name
    static const char *faces[] = {
@@ -430,11 +817,16 @@ bool Init(const char *rootPath, const char *languageName)
 
    LoadImageFile(root + "/gfx/cursor.png", g_cursor);
 
+   RegisterWidgets();
    g_context = Rml::CreateContext("main", Rml::Vector2i(1920, 1080));
    if (!g_context) {
       Rml::Shutdown();
       return false;
    }
+
+   // (a computer's: a keyboard and mouse)
+   g_context->ActivateTheme("has-kbm", true);
+   g_context->ActivateTheme("has-anymouse", true);
 
    // kexdata, before any page: the difficulty the pages share
    g_kexdata["difficulty"] = Rml::Variant(0);
@@ -461,6 +853,7 @@ bool Init(const char *rootPath, const char *languageName)
    Register("kex", "get_document_from_top", kex_get_document_from_top);
    Register("kex", "cvar_get", kex_cvar_get);
    Register("kex", "reload_all_documents", kex_reload_all_documents);
+   Register("kex", "animate", kex_animate);
    RegisterGlobal("thief");
    RegisterGlobal("shock2");
    // (a method KEX's RmlUi has and this one's Lua plugin hasn't: the next
@@ -634,6 +1027,13 @@ const uint32_t *Render(int width, int height, double seconds)
    if (!g_ready || width <= 0 || height <= 0)
       return nullptr;
    g_time = seconds;
+   if (g_reload) {
+      // (the top page made again: the renderer's settings page, its rows changed)
+      g_reload = false;
+      const std::string top = TopPath();
+      if (!top.empty())
+         SwapMenu(top.c_str());
+   }
    if (g_context->GetDimensions() != Rml::Vector2i(width, height))
       g_context->SetDimensions(Rml::Vector2i(width, height));
    // their pages are laid out for 1080 lines (1dp = 1px there)

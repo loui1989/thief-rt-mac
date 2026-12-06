@@ -55,6 +55,10 @@ bool FrameInProgress();
 // The settings panel (Cmd+, or F10). True if the key was used and must not
 // reach the game. scancode/mods: SDL's.
 bool HandleKey(int scancode, int mods, bool down, bool repeat);
+int PanelRowCount();
+const char *PanelRowLabel(int i);
+const char *PanelRowValue(int i);
+void PanelRowChange(int i, int dir);
 bool MovieFrame(const void *rgba, int width, int height, int rowBytes,
                 const Rect &viewport, int drawableWidth, int drawableHeight);
 

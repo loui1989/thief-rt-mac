@@ -6,6 +6,7 @@
 // $Header: r:/t2repos/thief2/src/dark/drkmenu.cpp,v 1.26 2000/02/19 13:09:08 toml Exp $
 #include <drkmenu.h>
 #include <drkkexui.h>
+#include <drkcampaigns.h>
 #include <appagg.h>
 #include <drkpanl.h>
 #include <drkmislp.h>
@@ -318,6 +319,49 @@ static void BuildContentCatalog(std::vector<sContentItem>& items)
          });
 }
 
+}
+
+void DarkCampaignList(std::vector<sDarkCampaign>& out)
+{
+   std::vector<sContentItem> items;
+   BuildContentCatalog(items);
+   out.clear();
+   for (const sContentItem& item : items)
+   {
+      sDarkCampaign c;
+      c.vanilla = item.choice == kContentVanilla;
+      if (item.choice == kContentFanMission)
+         c.fmName = item.fmName;
+      c.gameDirectory = item.gameDirectory;
+      c.name = item.name;
+      c.description = item.description;
+      out.push_back(c);
+   }
+}
+
+bool DarkCampaignLaunch(const sDarkCampaign& campaign)
+{
+   char modeArgument[48];
+   char fmArgument[DARK_CONTENT_MAX_PATH + 4];
+   _snprintf(modeArgument, sizeof(modeArgument) - 1, "content=%s",
+             campaign.vanilla ? "vanilla" : "configured");
+   modeArgument[sizeof(modeArgument) - 1] = '\0';
+   const char* arguments[2] = { modeArgument, NULL };
+   int count = 1;
+   if (!campaign.fmName.empty())
+   {
+      _snprintf(fmArgument, sizeof(fmArgument) - 1, "fm=%s", campaign.fmName.c_str());
+      fmArgument[sizeof(fmArgument) - 1] = '\0';
+      arguments[count++] = fmArgument;
+   }
+   const char* directory = campaign.gameDirectory.empty() ? DarkContentBasePath()
+                                                          : campaign.gameDirectory.c_str();
+   if (!PlatformRelaunchSelf(arguments, count, directory))
+      return false;
+   PlatformDiagnosticsLog("INFO", "content-bootstrap", "Relaunched into the campaign chosen in the menus");
+   AutoAppIPtr_(Application, pApp);
+   pApp->Quit();
+   return true;
 }
 
 class cContentMenu: public cFilePanel

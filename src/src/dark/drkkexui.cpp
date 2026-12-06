@@ -45,6 +45,19 @@ extern "C" {
 #include <simtime.h>
 #include <tagfile.h>
 
+#include <appsfx.h>
+#include <panltool.h>
+#include <platform_services.h>
+#include <drkcampaigns.h>
+#include <drksound.h>
+#include <gamma.h>
+#include <gen_bind.h>
+#include <inpbnd_i.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <map>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -55,6 +68,11 @@ extern "C" {
 #include <vector>
 
 // (unixsrc/render/runtime.h)
+int DarkRenderOptionRows(void);
+const char* DarkRenderOptionLabel(int row);
+const char* DarkRenderOptionValue(int row);
+void DarkRenderOptionChange(int row, int dir);
+const char* DarkRenderOptionsTitle(void);
 void DarkRenderSetUIFrame(const void* rgba, int width, int height);
 void DarkRenderSetUIEventHook(bool (*hook)(const void* sdlEvent));
 void DarkRenderGetDrawableSize(int* width, int* height);
@@ -391,6 +409,620 @@ int thief_map_get_page_range(lua_State* l) { lua_pushinteger(l, 0); lua_pushinte
 int thief_map_set_page(lua_State* l) { lua_pushboolean(l, 0); return 1; }
 int thief_map_refresh(lua_State*) { return 0; }
 
+
+//------------------------------------------------------------
+// Their options, the game's settings: what each does here (the ones the
+// classic options had: the input binder's variables, the gamma, the
+// volumes), and the rest kept for the pages. All kept in kexui_options.cfg
+// (the game's folder), and put in force when the game starts.
+//
+
+std::map<std::string, std::string> g_optionValues;
+float g_masterVolume = 1.0f, g_effectsVolume = 1.0f;
+
+const char* const kBinderOptions[] = {"climb_touch", "auto_search", "bow_zoom", "goal_notify", "auto_equip",
+                                      "mouse_invert", "mouse_sensitivity"};
+
+bool is_binder_option(const char* name)
+{
+   for (const char* b : kBinderOptions)
+      if (!strcmp(b, name))
+         return true;
+   return false;
+}
+
+// a fraction (0..1) as hundredths of a decibel, the sound system's, and back
+int to_millibels(float f)
+{
+   return f <= 0.001f ? -10000 : std::max(-10000, int(2000.0f * std::log10(f)));
+}
+
+float from_millibels(int mb)
+{
+   return mb <= -10000 ? 0.0f : std::min(1.0f, std::pow(10.0f, float(mb) / 2000.0f));
+}
+
+std::string num(double v, int decimals = 2)
+{
+   char buf[32];
+   snprintf(buf, sizeof(buf), "%.*f", decimals, v);
+   return buf;
+}
+
+
+// "Remastered Graphics" / "Remastered Sound": their mods (thiefee, t1rsfx) in
+// cam_mod.ini's mod_path or not -- from the next start of the game
+std::string cam_mod_path()
+{
+   const char* base = DarkContentBasePath();
+   return std::string(base ? base : ".") + "/cam_mod.ini";
+}
+
+bool mod_enabled(const char* mod)
+{
+   FILE* f = fopen(cam_mod_path().c_str(), "rb");
+   if (!f)
+      return true;
+   char line[1024];
+   bool on = false, seen = false;
+   const std::string want = std::string("mods/") + mod;
+   while (fgets(line, sizeof(line), f))
+      if (!strncmp(line, "mod_path ", 9)) {
+         seen = true;
+         std::string l = line;
+         size_t at = l.find(want);
+         on = at != std::string::npos &&
+              (at + want.size() >= l.size() || strchr("+\r\n \t", l[at + want.size()]));
+      }
+   fclose(f);
+   return seen ? on : false;
+}
+
+void set_mod(const char* mod, bool on)
+{
+   const std::string path = cam_mod_path();
+   FILE* f = fopen(path.c_str(), "rb");
+   if (!f)
+      return;
+   std::string text;
+   char buf[4096];
+   size_t n;
+   while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+      text.append(buf, n);
+   fclose(f);
+   static const char* const kOrder[] = {"t1rsfx", "thiefee", "t1fixed"};
+   std::string out;
+   size_t pos = 0;
+   while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      std::string line = text.substr(pos, end == std::string::npos ? std::string::npos : end - pos + 1);
+      pos = end == std::string::npos ? text.size() : end + 1;
+      const bool modLine = !line.compare(0, 9, "mod_path ");
+      const bool fmLine = !line.compare(0, 12, "fm_mod_path ");
+      if ((modLine || fmLine) && strcmp(mod, "t1fixed")) {
+         const size_t key = line.find(' ');
+         std::string list = line.substr(key + 1);
+         std::string eol;
+         while (!list.empty() && (list.back() == '\n' || list.back() == '\r')) {
+            eol.insert(0, 1, list.back());
+            list.pop_back();
+         }
+         // the entries, this one in or out, ours in their order and the rest after
+         std::vector<std::string> items, others;
+         size_t a = 0;
+         while (a <= list.size()) {
+            size_t b = list.find('+', a);
+            std::string it = list.substr(a, b == std::string::npos ? std::string::npos : b - a);
+            if (!it.empty())
+               items.push_back(it);
+            if (b == std::string::npos)
+               break;
+            a = b + 1;
+         }
+         std::vector<std::string> result;
+         for (const char* o : kOrder) {
+            const std::string m = std::string("mods/") + o;
+            const bool has = std::find(items.begin(), items.end(), m) != items.end();
+            if (!strcmp(o, mod) ? on : has)
+               result.push_back(m);
+         }
+         for (const auto& it : items) {
+            bool ours = false;
+            for (const char* o : kOrder)
+               ours = ours || it == std::string("mods/") + o;
+            if (!ours)
+               result.push_back(it);
+         }
+         std::string joined;
+         for (const auto& r : result)
+            joined += (joined.empty() ? "" : "+") + r;
+         line = line.substr(0, key + 1) + joined + eol;
+      }
+      out += line;
+   }
+   if (out != text)
+      if (FILE* w = fopen(path.c_str(), "wb")) {
+         fwrite(out.data(), 1, out.size(), w);
+         fclose(w);
+      }
+}
+
+const char* option_get(const char* name)
+{
+   static std::string text;
+   if (is_binder_option(name) && g_pInputBinder) {
+      char cmd[96];
+      snprintf(cmd, sizeof(cmd), "echo $%s", name);
+      const char* v = g_pInputBinder->ProcessCmd(cmd);
+      text = v ? v : "0";
+      // (the binder's numbers come as "1.000000": the pages compare them as numbers)
+      char* end = nullptr;
+      const double d = strtod(text.c_str(), &end);
+      if (end && end != text.c_str())
+         text = !strcmp(name, "mouse_sensitivity") ? num(d, 2) : num(d, 0);
+      return text.c_str();
+   }
+   if (!strcmp(name, "gamma"))
+      return (text = num(g_gamma)).c_str();
+   if (!strcmp(name, "thiefee") || !strcmp(name, "t1rsfx"))
+      return mod_enabled(name) ? "1" : "0";
+   if (!strcmp(name, "snd_mastervolume"))
+      return (text = num(g_masterVolume)).c_str();
+   if (!strcmp(name, "snd_volume"))
+      return (text = num(g_effectsVolume)).c_str();
+   if (!strcmp(name, "snd_ambientvolume"))
+      return (text = num(from_millibels(DarkSoundGetAmbientVolume()))).c_str();
+   if (!strcmp(name, "snd_movievolume")) {
+      float f = 1.0f;
+      config_get_float("movie_volume_factor", &f);
+      return (text = num(f)).c_str();
+   }
+   if (!strcmp(name, "inv_item_timeout") || !strcmp(name, "fogging") || !strcmp(name, "enhanced_sky") ||
+       !strcmp(name, "render_weather")) {
+      int v = !strcmp(name, "inv_item_timeout") ? 15000 : 1;
+      config_get_int(name, &v);
+      return (text = std::to_string(v)).c_str();
+   }
+   auto it = g_optionValues.find(name);
+   if (it != g_optionValues.end())
+      return it->second.c_str();
+   // (the rest: as the Remastered starts)
+   static const struct { const char* name; const char* value; } kDefaults[] = {
+      {"g_language", "english"}, {"snd_voice_language", "english"}, {"thiefee", "1"}, {"t1rsfx", "1"},
+      {"fov", "90"}, {"bob_factor", "1.0"}, {"reticule_enabled", "0"}, {"mouse_sensitivity_y_scale", "1.0"},
+      {"joystick_sensitivity_x", "2.0"}, {"joystick_sensitivity_y", "1.5"}, {"joystick_deadzone_left", "0.15"},
+      {"joystick_deadzone_right", "0.15"}, {"g_vibration", "1"}, {"g_vibrationVolume", "1.0"},
+      {"antialiasing", "7"}, {"postprocess", "1"}, {"ambient_occlusion", "2"}, {"snd_driver", "openal"},
+      {"snd_speaker_mode", "2"}, {"rml_reverb", "1"}, {"enable_subtitles", "0"}, {"enable_sub_bark", "0"},
+      {"enable_sub_info", "0"}, {"enable_nonverbal", "0"}, {"cc_enable", "0"}, {"g_muteOnFocusLost", "1"},
+   };
+   for (const auto& d : kDefaults)
+      if (!strcmp(d.name, name))
+         return d.value;
+   return "0";
+}
+
+void option_set(const char* name, const char* value)
+{
+   // (the mods' switches live in cam_mod.ini, not here)
+   if (strcmp(name, "thiefee") && strcmp(name, "t1rsfx"))
+      g_optionValues[name] = value;
+   const float f = float(atof(value));
+   if (is_binder_option(name) && g_pInputBinder) {
+      char cmd[128];
+      snprintf(cmd, sizeof(cmd), "%s %s", name, value);
+      g_pInputBinder->ProcessCmd(cmd);
+   } else if (!strcmp(name, "thiefee") || !strcmp(name, "t1rsfx")) {
+      if (mod_enabled(name) != (atoi(value) != 0))
+         set_mod(name, atoi(value) != 0);
+   } else if (!strcmp(name, "gamma")) {
+      g_gamma = std::clamp(f, float(MIN_GAMMA), float(MAX_GAMMA));
+      gamma_update();
+   } else if (!strcmp(name, "snd_mastervolume") || !strcmp(name, "snd_volume")) {
+      (!strcmp(name, "snd_mastervolume") ? g_masterVolume : g_effectsVolume) = std::clamp(f, 0.0f, 1.0f);
+      SFX_SetMasterVolume(to_millibels(g_masterVolume * g_effectsVolume));
+      kexui::SetAudioVolumes(0.8f * g_masterVolume, g_masterVolume * g_effectsVolume);
+   } else if (!strcmp(name, "snd_ambientvolume"))
+      DarkSoundSetAmbientVolume(to_millibels(std::clamp(f, 0.0f, 1.0f)));
+   else if (!strcmp(name, "snd_movievolume"))
+      config_set_string("movie_volume_factor", num(std::clamp(f, 0.0f, 1.0f)).c_str());
+   else if (!strcmp(name, "inv_item_timeout") || !strcmp(name, "fogging") || !strcmp(name, "enhanced_sky") ||
+            !strcmp(name, "render_weather"))
+      config_set_string(name, std::to_string(atoi(value)).c_str());
+}
+
+const char* options_file()
+{
+   static std::string path;
+   const char* base = DarkContentBasePath();
+   path = std::string(base ? base : ".") + "/kexui_options.cfg";
+   return path.c_str();
+}
+
+void options_load()
+{
+   FILE* f = fopen(options_file(), "r");
+   if (!f)
+      return;
+   char line[256];
+   while (fgets(line, sizeof(line), f)) {
+      char name[96], value[128];
+      if (sscanf(line, "%95s %127s", name, value) == 2)
+         option_set(name, value);
+   }
+   fclose(f);
+}
+
+// (once the input binder is up: the first time the menus show)
+void options_ready()
+{
+   static bool done = false;
+   if (done || !g_pInputBinder)
+      return;
+   done = true;
+   options_load();
+   kexui::ThiefOptionsInit(option_get, option_set);
+}
+
+int thief_save_config(lua_State*)
+{
+   if (FILE* f = fopen(options_file(), "w")) {
+      for (const auto& kv : g_optionValues)
+         fprintf(f, "%s %s\n", kv.first.c_str(), kv.second.c_str());
+      fclose(f);
+   }
+   return 0;
+}
+
+int thief_reset_config(lua_State*)
+{
+   // (back to how they were when the page was opened: read again)
+   kexui::ThiefOptionsRefresh();
+   return 0;
+}
+
+//------------------------------------------------------------
+// The Campaign page: the original campaign (as the Remastered has it, and
+// with the base resources only) and the fan missions installed, as the
+// content picker offers them; choosing another starts the game again with it.
+//
+
+std::vector<sDarkCampaign> g_campaignList;
+
+std::string json_string(const std::string& text, const char* key, size_t from = 0)
+{
+   const std::string k = std::string("\"") + key + "\"";
+   size_t p = text.find(k, from);
+   if (p == std::string::npos)
+      return "";
+   p = text.find('"', text.find(':', p + k.size()) + 1);
+   if (p == std::string::npos)
+      return "";
+   std::string out;
+   for (size_t i = p + 1; i < text.size() && text[i] != '"'; ++i) {
+      if (text[i] == '\\' && i + 1 < text.size()) {
+         ++i;
+         out += text[i] == 'n' ? '\n' : text[i];
+      } else
+         out += text[i];
+   }
+   return out;
+}
+
+int thief_build_campaign_list(lua_State*)
+{
+   DarkCampaignList(g_campaignList);
+   std::string info;
+   if (const char* root = kexui::Root()) {
+      if (FILE* f = fopen((std::string(root) + "/campaigninfo.json").c_str(), "rb")) {
+         char buf[4096];
+         size_t n;
+         while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+            info.append(buf, n);
+         fclose(f);
+      }
+   }
+   const std::string title = json_string(info, "title");
+   const size_t descAt = info.find("\"description\"");
+   const std::string desc = descAt == std::string::npos ? "" : json_string(info, "en", descAt);
+
+   const char* mode = DarkContentMode();
+   const char* fm = DarkContentFMName();
+   const bool vanillaNow = mode && !_stricmp(mode, "vanilla");
+   std::vector<std::string> ids, titles, descs, images;
+   int selected = -1;
+   for (size_t i = 0; i < g_campaignList.size(); ++i) {
+      const sDarkCampaign& c = g_campaignList[i];
+      ids.push_back("c" + std::to_string(i));
+      if (c.fmName.empty() && !c.vanilla && !title.empty()) {
+         titles.push_back(title);
+         descs.push_back(desc.empty() ? c.description : desc);
+         images.push_back("/campaignimage.png");
+      } else if (c.fmName.empty() && c.vanilla && !title.empty()) {
+         titles.push_back("Classic (no mods)");
+         descs.push_back(c.description);
+         images.push_back("/campaignimage.png");
+      } else {
+         titles.push_back(c.name);
+         descs.push_back(c.description);
+         images.push_back("");
+      }
+      const bool current = c.fmName.empty() ? !(fm && *fm) && c.vanilla == vanillaNow
+                                            : fm && !_stricmp(fm, c.fmName.c_str());
+      if (current && selected < 0)
+         selected = int(i);
+   }
+   std::vector<const char*> pi, pt, pd, pm;
+   for (size_t i = 0; i < ids.size(); ++i) {
+      pi.push_back(ids[i].c_str());
+      pt.push_back(titles[i].c_str());
+      pd.push_back(descs[i].c_str());
+      pm.push_back(images[i].c_str());
+   }
+   kexui::ThiefSetCampaigns(int(ids.size()), pi.data(), pt.data(), pd.data(), pm.data(), selected);
+   return 0;
+}
+
+int thief_load_campaign(lua_State*)
+{
+   const char* id = kexui::ThiefSelectedCampaign();
+   if (!id || id[0] != 'c')
+      return 0;
+   const int i = atoi(id + 1);
+   if (i < 0 || i >= int(g_campaignList.size()))
+      return 0;
+   const sDarkCampaign& c = g_campaignList[i];
+   const char* mode = DarkContentMode();
+   const char* fm = DarkContentFMName();
+   const bool vanillaNow = mode && !_stricmp(mode, "vanilla");
+   const bool current = c.fmName.empty() ? !(fm && *fm) && c.vanilla == vanillaNow
+                                         : fm && !_stricmp(fm, c.fmName.c_str());
+   if (current)
+      return 0;
+   DarkCampaignLaunch(c);
+   return 0;
+}
+
+//------------------------------------------------------------
+// The Mods page (Extras): the folders in mods/ (but Nightdive's own, which
+// their modinfo.json hides: the Game options' switches are theirs), on in
+// cam_mod.ini's mod_path in the order shown -- from the next start.
+//
+
+struct sModState
+{
+   std::string name, title, author, version, description;
+   bool installed = false, enabled = false;
+};
+std::vector<sModState> g_mods;
+const char* const kModsOff = "; Thief RT menus, mods switched off: ";
+
+std::string read_text(const std::string& path)
+{
+   std::string text;
+   if (FILE* f = fopen(path.c_str(), "rb")) {
+      char buf[4096];
+      size_t n;
+      while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+         text.append(buf, n);
+      fclose(f);
+   }
+   return text;
+}
+
+std::vector<std::string> split_plus(std::string list)
+{
+   while (!list.empty() && strchr("\r\n \t", list.back()))
+      list.pop_back();
+   std::vector<std::string> out;
+   size_t a = 0;
+   while (a <= list.size()) {
+      const size_t b = list.find('+', a);
+      std::string it = list.substr(a, b == std::string::npos ? std::string::npos : b - a);
+      while (!it.empty() && isspace((unsigned char)it[0]))
+         it.erase(0, 1);
+      if (!it.empty())
+         out.push_back(it);
+      if (b == std::string::npos)
+         break;
+      a = b + 1;
+   }
+   return out;
+}
+
+std::string ini_line(const std::string& text, const char* prefix)
+{
+   size_t pos = 0;
+   while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      std::string line = text.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+      if (!line.compare(0, strlen(prefix), prefix))
+         return line.substr(strlen(prefix));
+      pos = end == std::string::npos ? text.size() : end + 1;
+   }
+   return "";
+}
+
+void mods_scan()
+{
+   const char* base = DarkContentBasePath();
+   const std::string root = std::string(base ? base : ".") + "/mods";
+   const std::string ini = read_text(cam_mod_path());
+   const std::vector<std::string> on = split_plus(ini_line(ini, "mod_path ")),
+                                  off = split_plus(ini_line(ini, kModsOff));
+   std::vector<sModState> found;
+   sPlatformFileFind find = {};
+   if (PlatformFindFirst((root + "/*").c_str(), &find)) {
+      do {
+         if (!(find.attributes & kPlatformFileDirectory) || find.name[0] == '.')
+            continue;
+         const std::string info = read_text(root + "/" + find.name + "/modinfo.json");
+         if (info.find("\"hidden\"") != std::string::npos && info.find("true") != std::string::npos)
+            continue;
+         sModState m;
+         m.name = find.name;
+         m.title = json_string(info, "title");
+         m.author = json_string(info, "author");
+         m.version = json_string(info, "version");
+         m.description = json_string(info, "description");
+         const std::string entry = "mods/" + m.name;
+         m.enabled = std::find(on.begin(), on.end(), entry) != on.end();
+         m.installed = m.enabled || std::find(off.begin(), off.end(), entry) != off.end();
+         found.push_back(m);
+      } while (PlatformFindNext(&find));
+      PlatformFindClose(&find);
+   }
+   // in the mod_path's order, then those switched off, then the rest by name
+   auto rank = [&](const sModState& m) {
+      const std::string entry = "mods/" + m.name;
+      auto a = std::find(on.begin(), on.end(), entry);
+      if (a != on.end())
+         return int(a - on.begin());
+      auto b = std::find(off.begin(), off.end(), entry);
+      if (b != off.end())
+         return 1000 + int(b - off.begin());
+      return 100000;
+   };
+   std::stable_sort(found.begin(), found.end(), [&](const sModState& x, const sModState& y) {
+      const int rx = rank(x), ry = rank(y);
+      return rx != ry ? rx < ry : x.name < y.name;
+   });
+   g_mods.swap(found);
+}
+
+void mods_send()
+{
+   std::vector<kexui::ModInfo> infos;
+   for (const sModState& m : g_mods)
+      infos.push_back(kexui::ModInfo{m.name.c_str(), m.title.c_str(), m.author.c_str(), m.version.c_str(),
+                                     m.description.c_str(), "", m.installed, m.enabled});
+   kexui::ThiefSetMods(int(infos.size()), infos.data());
+}
+
+sModState* mod_named(lua_State* L)
+{
+   const char* name = luaL_optstring(L, 1, "");
+   for (sModState& m : g_mods)
+      if (m.name == name)
+         return &m;
+   return nullptr;
+}
+
+int mods_add(lua_State* L)
+{
+   if (sModState* m = mod_named(L)) {
+      // (to the end of those on)
+      sModState copy = *m;
+      copy.installed = copy.enabled = true;
+      g_mods.erase(g_mods.begin() + (m - g_mods.data()));
+      size_t at = 0;
+      while (at < g_mods.size() && g_mods[at].installed)
+         ++at;
+      g_mods.insert(g_mods.begin() + at, copy);
+   }
+   mods_send();
+   return 0;
+}
+
+int mods_remove(lua_State* L)
+{
+   if (sModState* m = mod_named(L))
+      m->installed = m->enabled = false;
+   mods_send();
+   return 0;
+}
+
+int mods_enable(lua_State* L)
+{
+   if (sModState* m = mod_named(L))
+      m->enabled = true;
+   mods_send();
+   return 0;
+}
+
+int mods_disable(lua_State* L)
+{
+   if (sModState* m = mod_named(L))
+      m->enabled = false;
+   mods_send();
+   return 0;
+}
+
+int mods_move(lua_State* L, int dir)
+{
+   if (sModState* m = mod_named(L)) {
+      const int i = int(m - g_mods.data()), j = i + dir;
+      if (j >= 0 && j < int(g_mods.size()) && g_mods[j].installed)
+         std::swap(g_mods[i], g_mods[j]);
+   }
+   mods_send();
+   return 0;
+}
+int mods_sort_up(lua_State* L) { return mods_move(L, -1); }
+int mods_sort_down(lua_State* L) { return mods_move(L, 1); }
+
+int mods_apply(lua_State*)
+{
+   const std::string path = cam_mod_path();
+   const std::string text = read_text(path);
+   std::vector<std::string> on, off;
+   for (const sModState& m : g_mods)
+      if (m.installed)
+         (m.enabled ? on : off).push_back("mods/" + m.name);
+   // the rest of the mod_path (Nightdive's, anything not a folder here) after ours
+   for (const std::string& e : split_plus(ini_line(text, "mod_path "))) {
+      bool ours = false;
+      for (const sModState& m : g_mods)
+         ours = ours || e == "mods/" + m.name;
+      if (!ours)
+         on.push_back(e);
+   }
+   auto join = [](const std::vector<std::string>& v) {
+      std::string j;
+      for (const auto& e : v)
+         j += (j.empty() ? "" : "+") + e;
+      return j;
+   };
+   const std::string eol = text.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+   std::string out;
+   bool sawOn = false, sawOff = false;
+   size_t pos = 0;
+   while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      std::string line = text.substr(pos, end == std::string::npos ? std::string::npos : end - pos + 1);
+      pos = end == std::string::npos ? text.size() : end + 1;
+      if (!line.compare(0, 9, "mod_path ")) {
+         line = "mod_path " + join(on) + eol;
+         sawOn = true;
+      } else if (!line.compare(0, strlen(kModsOff), kModsOff)) {
+         sawOff = true;
+         if (off.empty())
+            continue;
+         line = kModsOff + join(off) + eol;
+      }
+      out += line;
+   }
+   if (!sawOn && !on.empty())
+      out += "mod_path " + join(on) + eol;
+   if (!sawOff && !off.empty())
+      out += kModsOff + join(off) + eol;
+   if (out != text)
+      if (FILE* w = fopen(path.c_str(), "wb")) {
+         fwrite(out.data(), 1, out.size(), w);
+         fclose(w);
+      }
+   mods_scan();
+   mods_send();
+   return 0;
+}
+
+int mods_refresh(lua_State*)
+{
+   mods_scan();
+   mods_send();
+   return 0;
+}
+
 void register_functions()
 {
    kexui::Register("kex", "execute", kex_execute);
@@ -412,6 +1044,18 @@ void register_functions()
    kexui::Register("thief", "map_get_page_range", thief_map_get_page_range);
    kexui::Register("thief", "map_set_page", thief_map_set_page);
    kexui::Register("thief", "map_refresh", thief_map_refresh);
+   kexui::Register("thief", "save_config", thief_save_config);
+   kexui::Register("thief", "build_campaign_list", thief_build_campaign_list);
+   kexui::Register("shock2", "mods_add", mods_add);
+   kexui::Register("shock2", "mods_remove", mods_remove);
+   kexui::Register("shock2", "mods_enable", mods_enable);
+   kexui::Register("shock2", "mods_disable", mods_disable);
+   kexui::Register("shock2", "mods_sort_up", mods_sort_up);
+   kexui::Register("shock2", "mods_sort_down", mods_sort_down);
+   kexui::Register("shock2", "mods_apply", mods_apply);
+   kexui::Register("shock2", "mods_refresh", mods_refresh);
+   kexui::Register("thief", "load_campaign", thief_load_campaign);
+   kexui::Register("thief", "reset_config", thief_reset_config);
 }
 
 //------------------------------------------------------------
@@ -457,6 +1101,8 @@ protected:
                  kexui::TopPath());
       switch (msg) {
          case kMsgEnterMode:
+            options_ready();
+            kexui::ThiefOptionsRefresh();
             kexui::CloseAll();
             kexui::PushMenu(mStart.c_str());
             DarkRenderSetUIEventHook(ui_event_hook);
@@ -521,6 +1167,11 @@ BOOL DarkKexUIInit(void)
    kexui::ThiefModelsInit();
    send_campaign();
    register_functions();
+   mods_scan();
+   mods_send();
+   kexui::SetMoviePlayer([](const char* path) { MoviePanelPath(path); });
+   kexui::SetPortOptions(DarkRenderOptionsTitle(), DarkRenderOptionRows, DarkRenderOptionLabel,
+                         DarkRenderOptionValue, DarkRenderOptionChange);
    g_panel = new cKexUIPanel;
    g_on = true;
    mprintf("Remastered menus: on (%s)\n", root.c_str());

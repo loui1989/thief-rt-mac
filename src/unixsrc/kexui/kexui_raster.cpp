@@ -172,8 +172,14 @@ void BuildMips(Image &img)
 bool LoadImageFile(const std::string &path, Image &out)
 {
    const std::vector<uint8_t> data = read_file(path);
-   if (data.empty())
+   return !data.empty() && LoadImageData(data.data(), data.size(), out);
+}
+
+bool LoadImageData(const unsigned char *bytes, size_t size, Image &out)
+{
+   if (!bytes || !size)
       return false;
+   const std::vector<uint8_t> data(bytes, bytes + size);
    if (load_dds(data, out))
       return true;
    int w = 0, h = 0, n = 0;
@@ -251,9 +257,10 @@ void SoftwareRenderer::RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml:
 Rml::TextureHandle SoftwareRenderer::LoadTexture(Rml::Vector2i &dimensions, const Rml::String &source)
 {
    Image *img = new Image;
-   const std::string path = resolve ? resolve(source) : source;
-   if (!LoadImageFile(path, *img)) {
-      Rml::Log::Message(Rml::Log::LT_WARNING, "Remastered menus: image %s not read", path.c_str());
+   std::string data;
+   if (!(read ? read(source, data) : false) ||
+       !LoadImageData(reinterpret_cast<const unsigned char *>(data.data()), data.size(), *img)) {
+      Rml::Log::Message(Rml::Log::LT_WARNING, "Remastered menus: image %s not read", source.c_str());
       delete img;
       return 0;
    }

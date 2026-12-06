@@ -7522,6 +7522,38 @@ void panel_pause(bool open)
    }
 }
 
+// The panel's rows for the Remastered's option pages (a "Thief RT" page of
+// them): the rows shown, their names and values, a step either way (saved).
+int PanelRowCount()
+{
+   return int(visible_rows().size());
+}
+
+const char *PanelRowLabel(int i)
+{
+   const std::vector<int> rows = visible_rows();
+   return i >= 0 && i < int(rows.size()) ? kRowLabels[rows[size_t(i)]] : "";
+}
+
+const char *PanelRowValue(int i)
+{
+   static std::string text;
+   const std::vector<int> rows = visible_rows();
+   if (i < 0 || i >= int(rows.size()))
+      return "";
+   text = row_is_action(rows[size_t(i)]) && rows[size_t(i)] != kRowDev ? std::string("Choose") : row_value(rows[size_t(i)]);
+   return text.c_str();
+}
+
+void PanelRowChange(int i, int dir)
+{
+   const std::vector<int> rows = visible_rows();
+   if (i < 0 || i >= int(rows.size()))
+      return;
+   change_row(rows[size_t(i)], dir);
+   save_settings();
+}
+
 bool HandleKey(int scancode, int mods, bool down, bool repeat)
 {
    if (!g_active)

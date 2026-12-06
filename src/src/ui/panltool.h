@@ -21,6 +21,7 @@ EXTERN void StaticImagePanel(const char* respath, const char* image);
 // play a movie, using movie_path
 // returns FALSE iff movie not found
 EXTERN BOOL MoviePanel(const char* filename); 
+EXTERN BOOL MoviePanelPath(const char* path); 
 
 
 

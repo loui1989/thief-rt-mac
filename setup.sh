@@ -222,6 +222,12 @@ if ls patches/rtgl1-lib/*.patch >/dev/null 2>&1 && [ -d "$KIT/src/RayTracedGL1/S
     fi
   fi
 fi
+# windows' glass masks (src/tools/rt_glass: where a window's texture is glass, which
+# alone mirrors the street) beside the path tracer's files
+if [ -d src/tools/rt_glass ]; then
+  mkdir -p rt/glass
+  cp -f src/tools/rt_glass/*.png rt/glass/ 2>/dev/null
+fi
 if [ -f rt/include/RTGL1/RTGL1.h ] && [ -f rt/bin/libRTGL1.dylib ]; then
   RT_ARG=(-DDARK_RTGL1_INCLUDE="$ROOT/rt/include")
 else

@@ -330,12 +330,27 @@ int main(int argc, char *argv[])
     // this default, so quickstart reached GUI initialization before a retail
     // font path existed.
     const char *environmentContentMode = std::getenv("DARK_CONTENT_MODE");
-    if (interactive ||
+    // Thief Gold Remastered with its own menus (kexui/, unpacked by the
+    // installer): no content picker -- the game as configured (its mods),
+    // the intro, then their main menu, whose Campaign button picks missions.
+    bool remasteredMenus = false;
+    if (interactive && !std::getenv("THIEF_CLASSIC_MENUS"))
+    {
+        FILE *f = std::fopen("kexui/menu/main.rml", "rb");
+        if (f)
+        {
+            std::fclose(f);
+            remasteredMenus = true;
+        }
+    }
+    if (remasteredMenus)
+        setenv("DARK_CONTENT_MODE", "configured", 1);
+    else if (interactive ||
         (!explicitContent &&
          (!environmentContentMode || !environmentContentMode[0])))
         setenv("DARK_CONTENT_MODE", "vanilla", 1);
 
-    if (interactive)
+    if (interactive && !remasteredMenus)
     {
         setenv("DARK_CONTENT_PICKER", "1", 1);
     }

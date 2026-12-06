@@ -268,6 +268,21 @@ static BOOL find_movie_file(char* filename, const char* fn)
    return FALSE;
 }
 
+// A film by its own full path (the Remastered menus' Vault): as MoviePanel
+BOOL MoviePanelPath(const char* path)
+{
+   if (!path || !path[0])
+      return FALSE;
+   static char filename[1024];
+   strncpy(filename, path, sizeof(filename) - 1);
+   filename[sizeof(filename) - 1] = '\0';
+   sLoopModeInitParm parms[] = { { &LOOPID_MovieClient, (tLoopClientData)(const char*)filename }, { NULL } }; 
+   IPanelMode* panel = CreatePanelMode(&movie_desc); 
+   panel->Switch(kLoopModePush,parms); 
+   SafeRelease(panel); 
+   return TRUE; 
+}
+
 BOOL MoviePanel(const char* fn) 
 {
    if (config_is_defined("no_movies"))

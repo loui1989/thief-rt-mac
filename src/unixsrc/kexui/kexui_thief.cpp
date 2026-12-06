@@ -3,6 +3,7 @@
 // mission is picked on the new game page). What needs the game is registered
 // by it (src/dark/drkkexui.cpp).
 #include "kexui.h"
+#include "kexui_internal.h"
 
 #include <RmlUi/Core.h>
 extern "C" {
@@ -10,12 +11,20 @@ extern "C" {
 #include <lua.h>
 }
 
+#include <algorithm>
+#include <cmath>
+#include <dirent.h>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace kexui {
+
+std::string Translate(const std::string &token);   // (kexui.cpp)
 
 namespace {
 
@@ -219,7 +228,412 @@ int kexdata_difficulty()
    return d;
 }
 
+
+// ---- thief_options: the option pages' values, the game's own ----------------
+
+// Every value their option pages bind (data-value, and those in expressions).
+const char *const kOptionNames[] = {
+   // game
+   "g_language", "snd_voice_language", "thiefee", "t1rsfx", "fov", "bob_factor", "reticule_enabled",
+   "climb_touch", "auto_search", "bow_zoom", "goal_notify", "auto_equip", "inv_item_timeout",
+   // controls
+   "mouse_sensitivity", "mouse_sensitivity_y_scale", "mouse_invert", "joystick_sensitivity_x",
+   "joystick_sensitivity_y", "joystick_smoothing", "joystick_invert_turn", "joystick_invert_look",
+   "joystick_deadzone_left", "joystick_deadzone_right", "joystick_swapsticks", "g_vibration",
+   "g_vibrationVolume", "joystick_gyro_enable", "joystick_gyro_turnstyle", "joystick_gyro_invertlook",
+   "nx_joycon_gyro_mode",
+   // video
+   "antialiasing", "postprocess", "ambient_occlusion", "gamma", "fogging", "render_weather", "enhanced_sky",
+   "selected_display", "selected_mode", "selected_refresh", "selected_windowmode", "selected_rhi",
+   "selected_vsync",
+   // audio
+   "snd_mastervolume", "snd_volume", "snd_ambientvolume", "snd_movievolume", "snd_driver", "snd_speaker_mode",
+   "snd_kex_hrtf", "rml_reverb", "snd_kex_reverbcrossfade", "enable_subtitles", "enable_nonverbal",
+   "enable_sub_bark", "enable_sub_info", "cc_enable", "g_muteOnFocusLost",
+};
+std::map<std::string, std::string> g_options;
+OptionGet g_optionGet = nullptr;
+OptionSet g_optionSet = nullptr;
+Rml::DataModelHandle g_optionsModel;
+
+// A value as the pages' expressions want it: a number if it is one.
+Rml::Variant option_variant(const std::string &v)
+{
+   char *end = nullptr;
+   const double d = strtod(v.c_str(), &end);
+   if (!v.empty() && end && !*end) {
+      if (std::fabs(d - std::round(d)) < 1e-9 && std::fabs(d) < 1e9)
+         return Rml::Variant(int(std::lround(d)));
+      return Rml::Variant(float(d));
+   }
+   return Rml::Variant(Rml::String(v));
+}
+
+Rml::Variant abs_transform(const Rml::VariantList &args)
+{
+   return Rml::Variant(args.empty() ? 0.0f : std::fabs(args[0].Get<float>()));
+}
+
+// ---- the extras' pages: achievements (all locked: none are kept here), and
+// empty vault, campaigns (for now) -------------------------------------------
+
+struct sAch
+{
+   Rml::String title, desc, string_id, locked_path, unlocked_path;
+   bool unlocked = false, hidden = false;
+};
+std::vector<sAch> g_achs;
+sAch g_selectedAch;
+Rml::DataModelHandle g_achModel;
+
+// the menus' languages: localization/loc_<id>.txt, named in their own
+struct sLang
+{
+   Rml::String id, name;
+};
+std::vector<sLang> g_languages;
+
+void find_languages()
+{
+   static const struct { const char *id, *name; } kNames[] = {
+      {"english", "English"}, {"french", "Français"}, {"german", "Deutsch"}, {"italian", "Italiano"},
+      {"spanish", "Español"}, {"polish", "Polski"}, {"russian", "Русский"}, {"japanese", "日本語"},
+      {"korean", "한국어"}, {"czech", "Čeština"}, {"portuguese", "Português"}, {"brazilian", "Português (Brasil)"},
+      {"schinese", "简体中文"}, {"tchinese", "繁體中文"}, {"turkish", "Türkçe"}, {"ukrainian", "Українська"},
+      {"hungarian", "Magyar"}, {"latam", "Español (Latinoamérica)"}, {"chinese_hans", "简体中文"},
+      {"chinese_hant", "繁體中文"},
+   };
+   g_languages.clear();
+   if (!Root())
+      return;
+   if (DIR *d = opendir((std::string(Root()) + "/localization").c_str())) {
+      while (dirent *e = readdir(d)) {
+         std::string f = e->d_name;
+         if (f.rfind("loc_", 0) != 0 || f.size() < 9 || f.substr(f.size() - 4) != ".txt")
+            continue;
+         sLang l;
+         l.id = f.substr(4, f.size() - 8);
+         l.name = l.id;
+         if (!l.name.empty())
+            l.name[0] = char(toupper((unsigned char)l.name[0]));
+         for (const auto &k : kNames)
+            if (l.id == k.id)
+               l.name = k.name;
+         g_languages.push_back(l);
+      }
+      closedir(d);
+   }
+   std::sort(g_languages.begin(), g_languages.end(),
+             [](const sLang &a, const sLang &b) { return a.id == "english" || (b.id != "english" && a.id < b.id); });
+}
+
+struct sNamed
+{
+   Rml::String name, title, displayName, description, image_url, src_small, src_medium, extract_progress;
+   bool extract_visible = false;
+   int data_ptr = 0;
+};
+std::vector<sNamed> g_noItems;
+sNamed g_noItem;
+// the Mods page (Extras): the mods folder's, those in the game's mod_path
+struct sMod
+{
+   Rml::String name, displayName, title, author, version, description, image_url;
+   bool is_installed = false, is_enabled = false, enabled = false;
+};
+std::vector<sMod> g_installedMods, g_availableMods;
+sMod g_selectedMod;
+Rml::String g_selectedModName;
+Rml::DataModelHandle g_modsModel, g_selModModel;
+
+void pick_mod(const std::string &name)
+{
+   g_selectedMod = sMod();
+   g_selectedModName = "";
+   for (auto *list : {&g_installedMods, &g_availableMods})
+      for (const sMod &m : *list)
+         if (m.name == name || (name.empty() && g_selectedModName.empty())) {
+            g_selectedMod = m;
+            g_selectedModName = m.name;
+         }
+   if (g_modsModel)
+      g_modsModel.DirtyAllVariables();
+   if (g_selModModel)
+      g_selModModel.DirtyAllVariables();
+}
+
+int mods_select(lua_State *L)
+{
+   pick_mod(luaL_optstring(L, 1, ""));
+   return 0;
+}
+
+int mods_get_selected(lua_State *L)
+{
+   lua_pushstring(L, g_selectedModName.c_str());
+   return 1;
+}
+
+int mods_autofocus(lua_State *)
+{
+   // the chosen mod's line, or the first
+   Rml::ElementDocument *doc = nullptr;
+   if (Rml::Element *f = Context()->GetFocusElement())
+      doc = f->GetOwnerDocument();
+   if (!doc)
+      return 0;
+   Rml::ElementList items;
+   doc->GetElementsByTagName(items, "mods_item");
+   Rml::Element *pick = nullptr;
+   for (Rml::Element *e : items) {
+      if (!pick)
+         pick = e;
+      if (e->GetAttribute<Rml::String>("modname", "") == g_selectedModName) {
+         pick = e;
+         break;
+      }
+   }
+   if (pick)
+      pick->Focus();
+   return 0;
+}
+
+std::vector<sNamed> g_campaigns;
+sNamed g_selectedCampaign;
+Rml::DataModelHandle g_campaignsModel;
+
+int select_campaign(lua_State *L)
+{
+   const char *name = luaL_optstring(L, 1, "");
+   for (const sNamed &c : g_campaigns)
+      if (c.name == name)
+         g_selectedCampaign = c;
+   if (g_campaignsModel)
+      g_campaignsModel.DirtyAllVariables();
+   return 0;
+}
+int g_zero = 0;
+Rml::String g_noText;
+
+// achievements.json: {"achievements": [{"string_id", "ordinal", "title", "description", "dark_hidden"}]}
+void load_achievements()
+{
+   FILE *f = fopen(Root() ? (std::string(Root()) + "/achievements.json").c_str() : "", "rb");
+   if (!f)
+      return;
+   std::string text;
+   char buf[8192];
+   size_t n;
+   while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+      text.append(buf, n);
+   fclose(f);
+   auto field = [](const std::string &obj, const char *key) {
+      const std::string k = std::string("\"") + key + "\"";
+      size_t p = obj.find(k);
+      if (p == std::string::npos)
+         return std::string();
+      p = obj.find(':', p + k.size());
+      if (p == std::string::npos)
+         return std::string();
+      ++p;
+      while (p < obj.size() && isspace((unsigned char)obj[p]))
+         ++p;
+      if (p < obj.size() && obj[p] == '"') {
+         const size_t e = obj.find('"', p + 1);
+         return obj.substr(p + 1, e - p - 1);
+      }
+      size_t e = p;
+      while (e < obj.size() && obj[e] != ',' && obj[e] != '}' && !isspace((unsigned char)obj[e]))
+         ++e;
+      return obj.substr(p, e - p);
+   };
+   size_t at = text.find('[');
+   while (at != std::string::npos) {
+      const size_t b = text.find('{', at);
+      if (b == std::string::npos)
+         break;
+      const size_t e = text.find('}', b);
+      if (e == std::string::npos)
+         break;
+      const std::string obj = text.substr(b, e - b + 1);
+      sAch a;
+      a.string_id = field(obj, "string_id");
+      a.title = Translate(field(obj, "title"));
+      a.desc = Translate(field(obj, "description"));
+      a.hidden = field(obj, "dark_hidden") == "true";
+      const int ordinal = atoi(field(obj, "ordinal").c_str());
+      char icon[64];
+      snprintf(icon, sizeof(icon), "/gfx/ach/A%02d.dds", ordinal + 1);
+      a.unlocked_path = icon;
+      snprintf(icon, sizeof(icon), "/gfx/ach/A%02db.dds", ordinal + 1);
+      a.locked_path = icon;
+      g_achs.push_back(a);
+      at = e + 1;
+   }
+   if (!g_achs.empty())
+      g_selectedAch = g_achs[0];
+}
+
+int ach_select(lua_State *l)
+{
+   const char *id = luaL_optstring(l, 1, "");
+   for (const sAch &a : g_achs)
+      if (a.string_id == id)
+         g_selectedAch = a;
+   if (g_achModel)
+      g_achModel.DirtyVariable("selected_ach");
+   return 0;
+}
+
+int nothing(lua_State *) { return 0; }
+
+template <typename T>
+void register_named(Rml::DataModelConstructor &c)
+{
+   // (the types are the context's, shared by its models: once)
+   static bool done = false;
+   if (done)
+      return;
+   done = true;
+   if (auto s = c.RegisterStruct<sNamed>()) {
+      s.RegisterMember("name", &sNamed::name);
+      s.RegisterMember("title", &sNamed::title);
+      s.RegisterMember("displayName", &sNamed::displayName);
+      s.RegisterMember("description", &sNamed::description);
+      s.RegisterMember("image_url", &sNamed::image_url);
+      s.RegisterMember("src_small", &sNamed::src_small);
+      s.RegisterMember("src_medium", &sNamed::src_medium);
+      s.RegisterMember("extract_progress", &sNamed::extract_progress);
+      s.RegisterMember("extract_visible", &sNamed::extract_visible);
+      s.RegisterMember("data_ptr", &sNamed::data_ptr);
+   }
+   c.RegisterArray<std::vector<sNamed>>();
+}
+
+void placeholder_models(Rml::Context *ctx)
+{
+   load_achievements();
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("kex-achievements")) {
+      if (auto s = c.RegisterStruct<sAch>()) {
+         s.RegisterMember("title", &sAch::title);
+         s.RegisterMember("desc", &sAch::desc);
+         s.RegisterMember("string_id", &sAch::string_id);
+         s.RegisterMember("locked_path", &sAch::locked_path);
+         s.RegisterMember("unlocked_path", &sAch::unlocked_path);
+         s.RegisterMember("unlocked", &sAch::unlocked);
+         s.RegisterMember("hidden", &sAch::hidden);
+      }
+      c.RegisterArray<std::vector<sAch>>();
+      c.Bind("achs", &g_achs);
+      c.Bind("selected_ach", &g_selectedAch);
+      g_achModel = c.GetModelHandle();
+   }
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("shock2_mods")) {
+      if (auto m = c.RegisterStruct<sMod>()) {
+         m.RegisterMember("name", &sMod::name);
+         m.RegisterMember("displayName", &sMod::displayName);
+         m.RegisterMember("title", &sMod::title);
+         m.RegisterMember("author", &sMod::author);
+         m.RegisterMember("version", &sMod::version);
+         m.RegisterMember("description", &sMod::description);
+         m.RegisterMember("image_url", &sMod::image_url);
+         m.RegisterMember("is_installed", &sMod::is_installed);
+         m.RegisterMember("is_enabled", &sMod::is_enabled);
+         m.RegisterMember("enabled", &sMod::enabled);
+      }
+      c.RegisterArray<std::vector<sMod>>();
+      c.Bind("installed_mods", &g_installedMods);
+      c.Bind("available_mods", &g_availableMods);
+      c.Bind("selected_name", &g_selectedModName);
+      g_modsModel = c.GetModelHandle();
+   }
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("shock2_selected_mod")) {
+      c.Bind("selected_mod", &g_selectedMod);
+      g_selModModel = c.GetModelHandle();
+   }
+   Register("shock2", "mods_select", mods_select);
+   Register("shock2", "mods_get_selected", mods_get_selected);
+   Register("shock2", "mods_autofocus", mods_autofocus);
+   Register("shock2", "mods_refresh_buttons", nothing);
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("campaigns")) {
+      register_named<sNamed>(c);
+      c.Bind("available_campaigns", &g_campaigns);
+      c.Bind("selected_campaign", &g_selectedCampaign);
+      g_campaignsModel = c.GetModelHandle();
+   }
+   VaultRegister();
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("thief_map")) {
+      c.Bind("current_page", &g_zero);
+      c.Bind("max_page", &g_zero);
+      c.BindFunc("page_offset", [](Rml::Variant &v) { v = 1; });
+   }
+   Register("kex", "ach_select", ach_select);
+   Register("thief", "select_campaign", select_campaign);
+   Register("thief", "cancel_extract", nothing);
+   Register("kex", "ach_refresh", nothing);
+}
+
 } // namespace
+
+void ThiefOptionsInit(OptionGet get, OptionSet set)
+{
+   g_optionGet = get;
+   g_optionSet = set;
+   ThiefOptionsRefresh();
+}
+
+void ThiefOptionsRefresh()
+{
+   for (const char *name : kOptionNames)
+      g_options[name] = g_optionGet ? (g_optionGet(name) ? g_optionGet(name) : "") : "0";
+   if (!g_options["g_language"].empty())
+      SetLanguage(g_options["g_language"].c_str());
+   if (g_optionsModel)
+      g_optionsModel.DirtyAllVariables();
+}
+
+void ThiefSetCampaigns(int count, const char *const *ids, const char *const *titles,
+                       const char *const *descriptions, const char *const *images, int selected)
+{
+   g_campaigns.clear();
+   for (int i = 0; i < count; ++i) {
+      sNamed c;
+      c.name = ids[i] ? ids[i] : "";
+      c.title = c.displayName = titles[i] ? titles[i] : "";
+      c.description = descriptions[i] ? descriptions[i] : "";
+      c.image_url = images[i] ? images[i] : "";
+      g_campaigns.push_back(c);
+   }
+   g_selectedCampaign = selected >= 0 && selected < count ? g_campaigns[selected] : sNamed();
+   if (g_campaignsModel)
+      g_campaignsModel.DirtyAllVariables();
+}
+
+void ThiefSetMods(int count, const ModInfo *mods)
+{
+   g_installedMods.clear();
+   g_availableMods.clear();
+   for (int i = 0; i < count; ++i) {
+      sMod m;
+      m.name = mods[i].name ? mods[i].name : "";
+      m.title = mods[i].title && *mods[i].title ? mods[i].title : m.name;
+      m.displayName = m.title;
+      m.author = mods[i].author ? mods[i].author : "";
+      m.version = mods[i].version ? mods[i].version : "";
+      m.description = mods[i].description ? mods[i].description : "";
+      m.image_url = mods[i].image ? mods[i].image : "";
+      m.is_installed = mods[i].installed != 0;
+      m.is_enabled = m.enabled = mods[i].enabled != 0;
+      (m.is_installed ? g_installedMods : g_availableMods).push_back(m);
+   }
+   bool still = false;
+   for (auto *list : {&g_installedMods, &g_availableMods})
+      for (const sMod &m : *list)
+         still = still || m.name == g_selectedModName;
+   pick_mod(still ? g_selectedModName : std::string());
+}
+
+const char *ThiefSelectedCampaign() { return g_selectedCampaign.name.c_str(); }
 
 void ThiefSetCampaign(int count, const int *missions, const char *const *titles)
 {
@@ -355,6 +769,32 @@ void ThiefModelsInit()
       c.Bind("complete", &g_goalComplete);
       g_goalsModel = c.GetModelHandle();
    }
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("thief_options")) {
+      for (const char *n : kOptionNames) {
+         const std::string name = n;
+         c.BindFunc(name, [name](Rml::Variant &v) { v = option_variant(g_options[name]); },
+                    [name](const Rml::Variant &v) {
+                       std::string text = v.Get<Rml::String>();
+                       if (v.GetType() == Rml::Variant::BOOL)
+                          text = v.Get<bool>() ? "1" : "0";
+                       g_options[name] = text;
+                       if (name == "g_language")
+                          SetLanguage(text.c_str());
+                       if (g_optionSet)
+                          g_optionSet(name.c_str(), text.c_str());
+                    });
+      }
+      find_languages();
+      if (auto l = c.RegisterStruct<sLang>()) {
+         l.RegisterMember("id", &sLang::id);
+         l.RegisterMember("name", &sLang::name);
+      }
+      c.RegisterArray<std::vector<sLang>>();
+      c.Bind("languages", &g_languages);
+      c.RegisterTransformFunc("abs", abs_transform);
+      g_optionsModel = c.GetModelHandle();
+   }
+   placeholder_models(ctx);
    if (Rml::DataModelConstructor c = ctx->CreateDataModel("kex_user")) {
       if (auto s = c.RegisterStruct<sUser>()) {
          s.RegisterMember("name", &sUser::name);

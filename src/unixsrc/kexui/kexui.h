@@ -26,6 +26,7 @@ void Shutdown();
 bool Ready();
 
 Rml::Context *Context();
+const char *Root();   // the folder the menus are in
 lua_State *Lua();
 
 // A Lua function in one of the tables the documents call (kex, thief, ...).
@@ -66,7 +67,41 @@ void SetFrameGeometry(int renderW, int renderH, int windowW, int windowH);
 // The game's side of the pages' data (kexui_thief.cpp): the campaign's
 // missions (in order, with their titles), for the new game page.
 void ThiefSetCampaign(int count, const int *missions, const char *const *titles);
+// The Campaign page's list (ids are the page's names for them), and which is chosen.
+void ThiefSetCampaigns(int count, const char *const *ids, const char *const *titles,
+                       const char *const *descriptions, const char *const *images, int selected);
+const char *ThiefSelectedCampaign();
+// The Mods page: the mods folder's mods (those in the mod_path "installed",
+// in its order), the one chosen kept by its name
+struct ModInfo
+{
+   const char *name, *title, *author, *version, *description, *image;
+   int installed, enabled;
+};
+void ThiefSetMods(int count, const ModInfo *mods);
 void ThiefModelsInit();   // (after Init: the data models the pages bind)
+void RegisterWidgets();   // (kexui_widgets.cpp: their kex_checkbox etc., before any page)
+// Options (thief_options): each value their option pages show, read and set
+// through the game -- as text ("0.75", "1", "openal").
+typedef const char *(*OptionGet)(const char *name);
+typedef void (*OptionSet)(const char *name, const char *value);
+void ThiefOptionsInit(OptionGet get, OptionSet set);
+void ThiefOptionsRefresh();   // (read them all again)
+// The renderer's own settings, as one more options page of theirs (a "Thief
+// RT" tab): its rows' names and values, a step either way.
+typedef int (*PortRowCount)(void);
+typedef const char *(*PortRowText)(int row);
+typedef void (*PortRowChange)(int row, int dir);
+// the menus' language (localization/loc_<language>.txt): the pages made again
+void SetLanguage(const char *language);
+const char *Language();
+void RequestReload();
+// The Vault's films: played by the game's own player (a full path)
+void SetMoviePlayer(void (*play)(const char *path));
+// The menus' music and sounds: how loud (0..1)
+void SetAudioVolumes(float music, float sound);
+void SetPortOptions(const char *title, PortRowCount count, PortRowText label, PortRowText value,
+                    PortRowChange change);
 // Saved games (thief_save): the slots shown, 0-14 and 15 the quick save;
 // recent: the index (into these) of the newest, -1 for none.
 void ThiefSetSaves(int count, const int *slots, const int *exists, const char *const *missions,

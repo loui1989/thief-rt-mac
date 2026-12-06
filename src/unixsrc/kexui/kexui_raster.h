@@ -21,13 +21,14 @@ struct Image
 
 // Reads an image file (DDS, PNG, TGA, JPEG) as premultiplied RGBA with mips.
 bool LoadImageFile(const std::string &path, Image &out);
+bool LoadImageData(const unsigned char *data, size_t size, Image &out);
 void BuildMips(Image &img);
 
 class SoftwareRenderer : public Rml::RenderInterface
 {
 public:
    // where "/menu/..." paths start
-   std::function<std::string(const std::string &)> resolve;
+   std::function<bool(const std::string &, std::string &)> read;
 
    void Begin(int width, int height);   // a frame: cleared to transparent black
    void Finish();                       // the frame's triangles drawn (on all cores)
