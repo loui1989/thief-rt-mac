@@ -42,6 +42,7 @@ extern "C" void PlayerDescribeCamera(char *buf, int size);   // (plyrloop.cpp)
 
 #include "app_icon_data.h"
 #include "runtime.h"
+#include "testdriver.h"
 #ifdef DARK_RT
 #include "rt_backend_internal.h"
 #endif
@@ -2326,6 +2327,16 @@ bool capture_frame(const char *path)
 }
 }
 
+// (a test run's window: the size it asked for, testdriver.h)
+static void test_window_size()
+{
+   int w, h;
+   if (g_window && testdriver::Windowed(w, h)) {
+      SDL_SetWindowSize(g_window, w, h);
+      SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+   }
+}
+
 bool DarkRenderOpen(int width, int height, const char *title)
 {
    g_PlatformLoadProgressHook = load_progress;   // (the loading bar, below)
@@ -2358,6 +2369,15 @@ bool DarkRenderOpen(int width, int height, const char *title)
    // SDL's warp implementation there, and explicitly forbid the relative
    // cursor on every backend.
    SDL_SetHint("SDL_MOUSE_RELATIVE_CURSOR_VISIBLE", "0");
+   {
+      // a test run (testdriver.h): a window its size, that doesn't come to
+      // the front and take the keyboard from whoever is at the computer
+      int testW, testH;
+      if (testdriver::Windowed(testW, testH)) {
+         SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+         SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+      }
+   }
    SDL_SetHint("SDL_MOUSE_RELATIVE_SCALING", "0");
    g_wslPointerWorkaround = getenv("WSL_DISTRO_NAME") || getenv("WSL_INTEROP");
    if (g_wslPointerWorkaround) {
@@ -2392,6 +2412,7 @@ bool DarkRenderOpen(int width, int height, const char *title)
       g_window = SDL_CreateWindow(title ? title : "Dark Engine",
          SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
          SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+      test_window_size();
       if (g_window && darkrt::Open(g_window)) {
          g_rt = true;
          set_window_icon();
@@ -2418,6 +2439,7 @@ bool DarkRenderOpen(int width, int height, const char *title)
    g_window = SDL_CreateWindow(title ? title : "Dark Engine",
       SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
       SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+   test_window_size();
    if (g_window) set_window_icon();
    if (g_window) g_context = SDL_GL_CreateContext(g_window);
    if (!g_window || !g_context) {
@@ -2492,6 +2514,9 @@ void DarkRenderClose(void)
 bool DarkRenderSetFullscreen(bool enabled)
 {
    if (!g_window) return false;
+   int testW, testH;
+   if (testdriver::Windowed(testW, testH))
+      enabled = false;   // (a test run: its window, as it was asked for)
    const bool current = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
    if (current != enabled) {
       const Uint32 flags = enabled ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
@@ -2510,6 +2535,7 @@ bool DarkRenderSetFullscreen(bool enabled)
 bool DarkRenderPumpEvents(void)
 {
    if (!g_window) return false;
+   testdriver::Tick(g_window);
    SDL_Event event;
    bool haveMotion = false;
    int motionX = 0, motionY = 0;
@@ -2650,6 +2676,7 @@ bool DarkRenderPumpMovieEvents(void)
 {
    if (!g_window)
       return true;
+   testdriver::Tick(g_window);
    SDL_Event event;
    bool stop = false;
    while (SDL_PollEvent(&event)) {
@@ -3015,6 +3042,7 @@ void load_progress(const char *stage)
    if (now - g_loadDrawn < std::chrono::milliseconds(66))
       return;
    g_loadDrawn = now;
+   testdriver::Tick(g_window);
    SDL_PumpEvents();   // the window answers (no spinning beach ball)
    const double t = std::chrono::duration<double>(now - g_loadStart).count();
    if (t < 0.4)
@@ -3096,6 +3124,11 @@ void DarkRenderSetUIFrame(const void *rgba, int width, int height)
    g_uiFrame = rgba;
    g_uiFrameW = width;
    g_uiFrameH = height;
+}
+
+void DarkRenderSetTestPageQuery(const char *(*topPage)(void))
+{
+   testdriver::SetPageQuery(topPage);
 }
 
 void DarkRenderSetUIEventHook(bool (*hook)(const void *sdlEvent))

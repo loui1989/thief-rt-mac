@@ -1,0 +1,235 @@
+// (natural alignment throughout: this library is built packed, SDL's
+// window-system structures and the C++ library are not)
+#pragma pack(push, 8)
+#include "testdriver.h"
+
+#include <SDL2/SDL_syswm.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <spawn.h>
+#include <string>
+#include <sys/wait.h>
+#include <vector>
+
+#ifdef __APPLE__
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
+
+extern char **environ;
+
+namespace testdriver {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+struct State
+{
+   bool parsed = false, on = false;
+   std::vector<std::string> steps;
+   size_t next = 0;
+   Clock::time_point resume;
+   Clock::time_point start;
+   std::string dir;
+   const char *(*page)(void) = nullptr;
+};
+
+State &st()
+{
+   static State s;
+   if (!s.parsed) {
+      s.parsed = true;
+      const char *script = getenv("THIEF_TEST_SCRIPT");
+      if (script && *script) {
+         s.on = true;
+         std::string text = script;
+         for (char &c : text)
+            if (c == ';' || c == '\n' || c == '\t')
+               c = ' ';
+         size_t a = 0;
+         while (a < text.size()) {
+            const size_t b = text.find(' ', a);
+            std::string step = text.substr(a, b == std::string::npos ? std::string::npos : b - a);
+            if (!step.empty())
+               s.steps.push_back(step);
+            if (b == std::string::npos)
+               break;
+            a = b + 1;
+         }
+         const char *dir = getenv("THIEF_TEST_DIR");
+         s.dir = dir && *dir ? dir : ".";
+         s.start = s.resume = Clock::now();
+      }
+   }
+   return s;
+}
+
+double elapsed()
+{
+   return std::chrono::duration<double>(Clock::now() - st().start).count();
+}
+
+void say(const char *what, const std::string &detail)
+{
+   const char *page = st().page ? st().page() : nullptr;
+   fprintf(stderr, "TEST %7.2f s: %s %s%s%s\n", elapsed(), what, detail.c_str(), page && *page ? "  [page " : "",
+           page && *page ? (std::string(page) + "]").c_str() : "");
+   fflush(stderr);
+}
+
+// x,y on a 1920x1080 picture of the window -> the window's own points
+void to_window(SDL_Window *w, float x, float y, int &wx, int &wy)
+{
+   int ww = 1920, wh = 1080;
+   if (w)
+      SDL_GetWindowSize(w, &ww, &wh);
+   wx = int(x * ww / 1920.0f + 0.5f);
+   wy = int(y * wh / 1080.0f + 0.5f);
+}
+
+void mouse(SDL_Window *w, const std::string &arg, int clicks)
+{
+   float x = 0, y = 0;
+   if (sscanf(arg.c_str(), "%f,%f", &x, &y) != 2)
+      return;
+   int wx, wy;
+   to_window(w, x, y, wx, wy);
+   const Uint32 id = w ? SDL_GetWindowID(w) : 0;
+   SDL_Event e = {};
+   e.type = SDL_MOUSEMOTION;
+   e.motion.windowID = id;
+   e.motion.x = wx;
+   e.motion.y = wy;
+   SDL_PushEvent(&e);
+   for (int c = 1; c <= clicks; ++c) {
+      for (Uint32 type : {Uint32(SDL_MOUSEBUTTONDOWN), Uint32(SDL_MOUSEBUTTONUP)}) {
+         SDL_Event b = {};
+         b.type = type;
+         b.button.windowID = id;
+         b.button.button = SDL_BUTTON_LEFT;
+         b.button.state = type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+         b.button.clicks = Uint8(c);
+         b.button.x = wx;
+         b.button.y = wy;
+         SDL_PushEvent(&b);
+      }
+   }
+}
+
+void key(SDL_Window *w, const std::string &name)
+{
+   const SDL_Keycode k = SDL_GetKeyFromName(name.c_str());
+   if (k == SDLK_UNKNOWN) {
+      say("unknown key", name);
+      return;
+   }
+   for (Uint32 type : {Uint32(SDL_KEYDOWN), Uint32(SDL_KEYUP)}) {
+      SDL_Event e = {};
+      e.type = type;
+      e.key.windowID = w ? SDL_GetWindowID(w) : 0;
+      e.key.state = type == SDL_KEYDOWN ? SDL_PRESSED : SDL_RELEASED;
+      e.key.keysym.sym = k;
+      e.key.keysym.scancode = SDL_GetScancodeFromKey(k);
+      SDL_PushEvent(&e);
+   }
+}
+
+void run(const std::vector<std::string> &argv)
+{
+   std::vector<char *> args;
+   for (const auto &a : argv)
+      args.push_back(const_cast<char *>(a.c_str()));
+   args.push_back(nullptr);
+   pid_t pid = 0;
+   if (posix_spawnp(&pid, args[0], nullptr, nullptr, args.data(), environ) == 0) {
+      int status = 0;
+      waitpid(pid, &status, 0);
+   }
+}
+
+void shot(SDL_Window *w, const std::string &name)
+{
+   const std::string path = st().dir + "/" + name + ".png";
+#ifdef __APPLE__
+   SDL_SysWMinfo info;
+   SDL_VERSION(&info.version);
+   long number = 0;
+   if (w && SDL_GetWindowWMInfo(w, &info) && info.subsystem == SDL_SYSWM_COCOA) {
+      id window = (id)info.info.cocoa.window;
+      number = ((long (*)(id, SEL))objc_msgSend)(window, sel_registerName("windowNumber"));
+   }
+   if (number > 0)
+      run({"/usr/sbin/screencapture", "-x", "-o", "-l" + std::to_string(number), path});
+   else
+      run({"/usr/sbin/screencapture", "-x", path});
+#else
+   (void)w;
+   const char *display = getenv("DISPLAY");
+   if (display)
+      run({"import", "-display", display, "-window", "root", path});
+#endif
+   say("picture", path);
+}
+
+} // namespace
+
+bool Active() { return st().on; }
+
+bool Windowed(int &width, int &height)
+{
+   const char *size = getenv("THIEF_TEST_WINDOW");
+   return size && sscanf(size, "%dx%d", &width, &height) == 2 && width > 0 && height > 0;
+}
+
+void SetPageQuery(const char *(*topPage)(void)) { st().page = topPage; }
+
+void Tick(SDL_Window *w)
+{
+   State &s = st();
+   if (!s.on || s.next >= s.steps.size() || Clock::now() < s.resume)
+      return;
+   // the steps up to the next wait, now
+   while (s.next < s.steps.size() && Clock::now() >= s.resume) {
+      const std::string step = s.steps[s.next++];
+      const size_t colon = step.find(':');
+      const std::string verb = step.substr(0, colon);
+      const std::string arg = colon == std::string::npos ? "" : step.substr(colon + 1);
+      if (verb == "wait") {
+         s.resume = Clock::now() + std::chrono::milliseconds(long(atof(arg.c_str()) * 1000));
+         return;
+      }
+      if (verb == "click" || verb == "dclick" || verb == "move") {
+         mouse(w, arg, verb == "move" ? 0 : verb == "click" ? 1 : 2);
+         say(verb.c_str(), arg);
+         // (a moment between it and what comes next: the frame to take it in)
+         s.resume = Clock::now() + std::chrono::milliseconds(150);
+         return;
+      }
+      if (verb == "key") {
+         key(w, arg);
+         say("key", arg);
+         s.resume = Clock::now() + std::chrono::milliseconds(150);
+         return;
+      }
+      if (verb == "shot")
+         shot(w, arg.empty() ? "shot" : arg);
+      else if (verb == "log")
+         say("note", arg);
+      else if (verb == "quit") {
+         say("quit", "");
+         SDL_Event q = {};
+         q.type = SDL_QUIT;
+         SDL_PushEvent(&q);
+      } else
+         say("unknown step", step);
+   }
+   if (s.next >= s.steps.size())
+      say("script done", "");
+}
+
+} // namespace testdriver
+#pragma pack(pop)

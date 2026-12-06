@@ -83,6 +83,7 @@ const char* DarkRenderOptionValue(int row);
 void DarkRenderOptionChange(int row, int dir);
 const char* DarkRenderOptionsTitle(void);
 void DarkRenderSetUIFrame(const void* rgba, int width, int height);
+void DarkRenderSetTestPageQuery(const char* (*topPage)(void));
 void DarkRenderSetUIEventHook(bool (*hook)(const void* sdlEvent));
 void DarkRenderGetDrawableSize(int* width, int* height);
 void DarkRenderGetWindowSize(int* width, int* height);
@@ -1278,6 +1279,7 @@ BOOL DarkKexUIInit(void)
    register_functions();
    mods_scan();
    mods_send();
+   DarkRenderSetTestPageQuery([]() -> const char* { return kexui::Showing() ? kexui::TopPath() : ""; });
    kexui::SetVideoDecoder(MovieBackendLoopOpen, MovieBackendLoopFrame, MovieBackendLoopClose);
    kexui::SetMoviePlayer([](const char* path) { MoviePanelPath(path); });
    kexui::SetPortOptions(DarkRenderOptionsTitle(), DarkRenderOptionRows, DarkRenderOptionLabel,

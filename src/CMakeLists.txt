@@ -539,6 +539,7 @@ if(DARK_BUILD_ENGINE)
       unixsrc/input/input.cpp
       unixsrc/movie/movie.cpp
       unixsrc/render/opengl.cpp
+      unixsrc/render/testdriver.cpp
       unixsrc/script/scrptmod.cpp
       unixsrc/sound/acoustics.cpp
       unixsrc/sound/factory.cpp
