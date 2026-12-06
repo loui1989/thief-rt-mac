@@ -67,5 +67,14 @@ void SetFrameGeometry(int renderW, int renderH, int windowW, int windowH);
 // missions (in order, with their titles), for the new game page.
 void ThiefSetCampaign(int count, const int *missions, const char *const *titles);
 void ThiefModelsInit();   // (after Init: the data models the pages bind)
+// Saved games (thief_save): the slots shown, 0-14 and 15 the quick save;
+// recent: the index (into these) of the newest, -1 for none.
+void ThiefSetSaves(int count, const int *slots, const int *exists, const char *const *missions,
+                   const int *simTimes, const int *timestamps, const int *difficulties, int recent);
+int ThiefSelectedSlot();
+// The mission's objectives (thief_goals): state 0 to do, 1 done, 2 not
+// needed, 3 failed.
+void ThiefSetGoals(const char *title, int difficulty, int complete, int count, const char *const *descs,
+                   const char *const *fictions, const int *states);
 
 } // namespace kexui

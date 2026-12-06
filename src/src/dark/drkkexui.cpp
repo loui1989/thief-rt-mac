@@ -38,6 +38,15 @@ extern "C" {
 #include <panlmode.h>
 #include <questapi.h>
 #include <schema.h>
+#include <drkgoalr.h>
+#include <drkgoalt.h>
+#include <drkmiss.h>
+#include <drksave.h>
+#include <simtime.h>
+#include <tagfile.h>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <cstdio>
@@ -135,7 +144,8 @@ int thief_start_game(lua_State* l)
    AutoAppIPtr(QuestData);
    pQuestData->Create(DIFF_QVAR, diff, kQuestDataCampaign);
    SetNextMission(mission > 0 ? mission : 2);
-   kexui::CloseAll();
+   // (the pages close as the mode is left: closed now, the panel would leave
+   // the mode itself at its next frame, one too many)
    MissionLoopReset(kMissLoopStartLoop);
    UnwindToMissionLoop();
    return 0;
@@ -157,6 +167,230 @@ int kex_execute(lua_State* l)
    return 0;
 }
 
+
+//------------------------------------------------------------
+// The in-game menu: back to the game, restart, end; the objectives
+//
+
+void exit_panel();
+
+int thief_continue(lua_State*)
+{
+   kexui::CloseAll();
+   exit_panel();
+   return 0;
+}
+
+int thief_restart(lua_State*)
+{
+   MissionLoopReset(kMissLoopRestartMission);
+   UnwindToMissionLoop();
+   return 0;
+}
+
+int thief_restart_diff(lua_State* l)
+{
+   // (the difficulty dialog: the mission again, at the difficulty chosen)
+   lua_getglobal(l, "kexdata");
+   lua_getfield(l, -1, "get");
+   lua_pushstring(l, "difficulty");
+   int diff = -1;
+   if (lua_pcall(l, 1, 1, 0) == 0 && lua_isnumber(l, -1))
+      diff = int(lua_tointeger(l, -1));
+   lua_settop(l, 0);
+   if (diff >= 0) {
+      AutoAppIPtr(QuestData);
+      pQuestData->Set(DIFF_QVAR, diff);
+   }
+   return thief_restart(l);
+}
+
+int thief_end_game(lua_State*)
+{
+   MissionLoopReset(kMissLoopMainMenu);
+   UnwindToMissionLoop();
+   return 0;
+}
+
+int current_mission()
+{
+   const sMissionData* m = GetMissionData();
+   return m && m->num > 0 ? m->num : GetNextMission();
+}
+
+int current_difficulty()
+{
+   AutoAppIPtr(QuestData);
+   return pQuestData->Exists(DIFF_QVAR) ? pQuestData->Get(DIFF_QVAR) : 0;
+}
+
+// The objectives the classic screen would show (the visible ones, for this
+// difficulty), to thief_goals.
+int thief_refresh_objectives(lua_State*)
+{
+   AutoAppIPtr(QuestData);
+   const int diff = current_difficulty();
+   std::vector<std::string> descs, fictions;
+   std::vector<int> states;
+   for (int i = 0; i < 64; ++i) {
+      cStr var = GoalStateVarName(i);
+      if (!pQuestData->Exists(var))
+         break;
+      if (!pQuestData->Get(GoalVisibleVarName(i)))
+         continue;
+      cStr minvar = GoalMinDiffVarName(i), maxvar = GoalMaxDiffVarName(i);
+      if (pQuestData->Exists(minvar) && diff < pQuestData->Get(minvar))
+         continue;
+      if (pQuestData->Exists(maxvar) && diff > pQuestData->Get(maxvar))
+         continue;
+      descs.push_back((const char*)GoalDescription(i));
+      cStr fic = GoalFiction(i);
+      fictions.push_back(((const char*)fic)[0] ? (const char*)fic : descs.back());
+      states.push_back(pQuestData->Get(var));
+   }
+   std::vector<const char*> d, f;
+   for (size_t i = 0; i < descs.size(); ++i) {
+      d.push_back(descs[i].c_str());
+      f.push_back(fictions[i].c_str());
+   }
+   const std::string title = mission_title(current_mission());
+   kexui::ThiefSetGoals(title.c_str(), diff, 0, int(states.size()), d.data(), f.data(), states.data());
+   return 0;
+}
+
+//------------------------------------------------------------
+// Saved games: slots 0-14 (game0000.sav ...) and 15, the quick save
+// (quick.sav), as the classic panels have them. Beside each, a few lines the
+// pages show and the save file doesn't keep (gameNNNN.sav.kex).
+//
+
+std::string slot_name(int slot)
+{
+   if (slot == 15)
+      return QUICK_SAVE;
+   char name[32];
+   sprintf(name, "game%04d.sav", slot);
+   return name;
+}
+
+std::string slot_load_path(int slot)
+{
+   char buf[DARK_CONTENT_MAX_PATH];
+   DarkContentMakeLoadPath(buf, sizeof(buf), slot_name(slot).c_str());
+   return buf;
+}
+
+std::string slot_save_path(int slot)
+{
+   char buf[DARK_CONTENT_MAX_PATH];
+   DarkContentMakeSavePath(buf, sizeof(buf), slot_name(slot).c_str());
+   return buf;
+}
+
+int thief_refresh_save_slots(lua_State*)
+{
+   std::vector<int> slots, exists, times, stamps, diffs;
+   std::vector<std::string> missions;
+   int recent = -1;
+   long newest = 0;
+   for (int slot = 0; slot <= 15; ++slot) {
+      const std::string path = slot_load_path(slot);
+      struct stat st;
+      bool there = stat(path.c_str(), &st) == 0;
+      char desc[256] = "";
+      if (there) {
+         ITagFile* file = TagFileOpen(path.c_str(), kTagOpenRead);
+         there = file && DarkLoadGameDescription(file, desc, sizeof(desc));
+         SafeRelease(file);
+      }
+      int simTime = 0, diff = 0, mission = 0;
+      if (there) {
+         if (FILE* f = fopen((path + ".kex").c_str(), "r")) {
+            char line[128];
+            while (fgets(line, sizeof(line), f)) {
+               sscanf(line, "sim_time=%d", &simTime);
+               sscanf(line, "difficulty=%d", &diff);
+               sscanf(line, "mission=%d", &mission);
+            }
+            fclose(f);
+         }
+      }
+      slots.push_back(slot);
+      exists.push_back(there ? 1 : 0);
+      missions.push_back(there ? (mission > 0 ? mission_title(mission) : std::string(desc)) : std::string());
+      times.push_back(simTime);
+      stamps.push_back(there ? int(st.st_mtime) : 0);
+      diffs.push_back(diff);
+      if (there && long(st.st_mtime) > newest) {
+         newest = long(st.st_mtime);
+         recent = int(slots.size()) - 1;
+      }
+   }
+   std::vector<const char*> names;
+   for (const std::string& m : missions)
+      names.push_back(m.c_str());
+   kexui::ThiefSetSaves(int(slots.size()), slots.data(), exists.data(), names.data(), times.data(), stamps.data(),
+                        diffs.data(), recent);
+   return 0;
+}
+
+int thief_save_game(lua_State* l)
+{
+   const int slot = int(luaL_checkinteger(l, 1));
+   const std::string path = slot_save_path(slot);
+   const int mission = current_mission();
+   // (the description the classic panels show: the mission and the time)
+   char shortKey[32];
+   sprintf(shortKey, "short_%d", mission);
+   std::string desc = (const char*)FetchUIString("titles", shortKey, "strings");
+   if (desc.empty() || desc == shortKey)
+      desc = mission_title(mission);
+   const int secs = int(GetSimTime() / 1000);
+   char clock[32];
+   sprintf(clock, " %d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60);
+   desc += clock;
+   HRESULT result = E_FAIL;
+   if (ITagFile* file = TagFileOpen(path.c_str(), kTagOpenWrite)) {
+      result = DarkSaveGame(desc.c_str(), file);
+      SafeRelease(file);
+   }
+   if (SUCCEEDED(result)) {
+      if (FILE* f = fopen((path + ".kex").c_str(), "w")) {
+         fprintf(f, "mission=%d\nsim_time=%d\ndifficulty=%d\n", mission, int(GetSimTime()), current_difficulty());
+         fclose(f);
+      }
+   }
+   mprintf("Remastered menus: saved slot %d (%s): %s\n", slot, desc.c_str(), SUCCEEDED(result) ? "done" : "FAILED");
+   lua_pushboolean(l, SUCCEEDED(result));
+   return 1;
+}
+
+int thief_load_game(lua_State* l)
+{
+   const int slot = int(luaL_checkinteger(l, 1));
+   const std::string path = slot_load_path(slot);
+   mprintf("Remastered menus: loading slot %d (%s)\n", slot, path.c_str());
+   const long result = DarkQuickLoadGameFile(path.c_str());
+   if (FAILED(result))
+      mprintf("Remastered menus: slot %d did not load\n", slot);
+   return 0;
+}
+
+int thief_delete_game(lua_State* l)
+{
+   const int slot = int(luaL_checkinteger(l, 1));
+   const std::string path = slot_save_path(slot);
+   unlink(path.c_str());
+   unlink((path + ".kex").c_str());
+   return 0;
+}
+
+int thief_map_get_player_page(lua_State* l) { lua_pushnil(l); return 1; }
+int thief_map_get_page(lua_State* l) { lua_pushinteger(l, 0); return 1; }
+int thief_map_get_page_range(lua_State* l) { lua_pushinteger(l, 0); lua_pushinteger(l, 0); return 2; }
+int thief_map_set_page(lua_State* l) { lua_pushboolean(l, 0); return 1; }
+int thief_map_refresh(lua_State*) { return 0; }
+
 void register_functions()
 {
    kexui::Register("kex", "execute", kex_execute);
@@ -164,6 +398,20 @@ void register_functions()
    kexui::Register("thief", "sfx_play", thief_sfx_play);
    kexui::Register("thief", "start_game", thief_start_game);
    kexui::Register("thief", "intro", thief_intro);
+   kexui::Register("thief", "continue", thief_continue);
+   kexui::Register("thief", "restart", thief_restart);
+   kexui::Register("thief", "restart_diff", thief_restart_diff);
+   kexui::Register("thief", "end_game", thief_end_game);
+   kexui::Register("thief", "refresh_objectives", thief_refresh_objectives);
+   kexui::Register("thief", "refresh_save_slots", thief_refresh_save_slots);
+   kexui::Register("thief", "save_game", thief_save_game);
+   kexui::Register("thief", "load_game", thief_load_game);
+   kexui::Register("thief", "delete_game", thief_delete_game);
+   kexui::Register("thief", "map_get_player_page", thief_map_get_player_page);
+   kexui::Register("thief", "map_get_page", thief_map_get_page);
+   kexui::Register("thief", "map_get_page_range", thief_map_get_page_range);
+   kexui::Register("thief", "map_set_page", thief_map_set_page);
+   kexui::Register("thief", "map_refresh", thief_map_refresh);
 }
 
 //------------------------------------------------------------
@@ -204,6 +452,9 @@ protected:
    void OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
    {
       cDarkPanel::OnLoopMsg(msg, data);
+      if (msg != kMsgNormalFrame && msg != kMsgPauseFrame && getenv("KEXUI_TRACE"))
+         mprintf("Remastered menus: panel message 0x%x (pages %d, top %s)\n", unsigned(msg), kexui::MenuDepth(),
+                 kexui::TopPath());
       switch (msg) {
          case kMsgEnterMode:
             kexui::CloseAll();
@@ -244,6 +495,14 @@ sDarkPanelDesc cKexUIPanel::gDesc = {
 };
 
 cKexUIPanel* g_panel = nullptr;
+
+void exit_panel()
+{
+   if (g_panel) {
+      cAutoIPtr<IPanelMode> mode = g_panel->GetPanelMode();
+      mode->Exit();
+   }
+}
 
 } // namespace
 
@@ -286,6 +545,8 @@ BOOL DarkKexUIShow(const char* page, BOOL push)
    if (!g_on || !g_panel)
       return FALSE;
    g_panel->mStart = page;
+   if (getenv("KEXUI_TRACE"))
+      mprintf("Remastered menus: show %s (%s)\n", page, push ? "pushed" : "switched to");
    cAutoIPtr<IPanelMode> panel = g_panel->GetPanelMode();
    panel->Switch(push ? kLoopModePush : kLoopModeSwitch);
    return TRUE;

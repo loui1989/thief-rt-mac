@@ -455,6 +455,23 @@ remaster_unpack() {
     else rm -rf "$dest/mods/$k.new"; fi
   done
   remaster_mods_ini "$dest"
+  # Nightdive's own menus (base.kpf's RmlUi pages and scripts, their art, fonts and strings,
+  # and the films behind them, menu/movies): Thief RT runs them in place of the classic ones
+  if [ ! -d "$dest/kexui" ]; then
+    rm -rf "$dest/kexui.new"
+    mkdir -p "$dest/kexui.new"
+    if unzip -q -o "$(file_in "$src" base.kpf)" 'menu/*' 'gfx/*' 'localization/*' achievements.json \
+         'fonts/Marcellus*' 'fonts/Atkinson*' 'fonts/RobotoMono-Regular.ttf' -d "$dest/kexui.new" >&3 2>&1; then
+      m="$(file_in "$src" thiefee.kpf)"
+      [ -z "$m" ] && m="$(file_in "$src/mods" thiefee.kpf)"
+      [ -n "$m" ] && unzip -q -o "$m" campaignimage.png campaigninfo.json -d "$dest/kexui.new" >&3 2>&1
+      if [ -d "$src/menu/movies" ]; then
+        mkdir -p "$dest/kexui.new/menu/movies"
+        cp "$src/menu/movies"/*.webm "$dest/kexui.new/menu/movies/" 2>>"$LOG"
+      fi
+      mv "$dest/kexui.new" "$dest/kexui"
+    else rm -rf "$dest/kexui.new"; fi
+  fi
   return 0
 }
 # Nightdive's world textures as Thief RT reads HD textures: an image beside the original's

@@ -48,6 +48,18 @@ int g_recentIndex = -1;
 int g_index = 0;   // the slot a dialog is about
 Rml::DataModelHandle g_saveModel;
 
+// thief_goals: the mission's objectives
+struct sGoal
+{
+   Rml::String desc, fiction;
+   int state = 0;
+};
+std::vector<sGoal> g_goals;
+Rml::String g_goalTitle;
+int g_goalDifficulty = 0;
+bool g_goalComplete = false;
+Rml::DataModelHandle g_goalsModel;
+
 // kex_user: the player (a console account's, in KEX)
 struct sUser
 {
@@ -178,16 +190,6 @@ int missel_idx_to_miss(lua_State *l)
 
 int missel_clear_stats(lua_State *) { return 0; }
 
-int refresh_save_slots(lua_State *)
-{
-   // (saved games on these pages: still to come -- none shown)
-   g_slots.clear();
-   g_recentIndex = -1;
-   if (g_saveModel)
-      g_saveModel.DirtyAllVariables();
-   return 0;
-}
-
 int set_selected_slot(lua_State *l)
 {
    g_index = int(luaL_checkinteger(l, 1));
@@ -231,6 +233,51 @@ void ThiefSetCampaign(int count, const int *missions, const char *const *titles)
       m.mission_sprite = sprite;
       g_campaign.push_back(m);
    }
+}
+
+void ThiefSetSaves(int count, const int *slots, const int *exists, const char *const *missions,
+                   const int *simTimes, const int *timestamps, const int *difficulties, int recent)
+{
+   g_slots.clear();
+   for (int i = 0; i < count; ++i) {
+      sSaveSlot s;
+      s.slot = slots[i];
+      s.exists = exists[i] != 0;
+      s.quick_slot = slots[i] == 15;
+      s.usable = true;
+      s.mission = missions && missions[i] ? missions[i] : "";
+      s.sim_time = simTimes ? simTimes[i] : 0;
+      s.timestamp = timestamps ? timestamps[i] : 0;
+      // (an empty slot shows no difficulty)
+      s.difficulty = !s.exists ? -1 : difficulties ? difficulties[i] : 0;
+      g_slots.push_back(s);
+   }
+   g_recentIndex = recent;
+   if (g_saveModel)
+      g_saveModel.DirtyAllVariables();
+}
+
+int ThiefSelectedSlot()
+{
+   return g_index;
+}
+
+void ThiefSetGoals(const char *title, int difficulty, int complete, int count, const char *const *descs,
+                   const char *const *fictions, const int *states)
+{
+   g_goalTitle = title ? title : "";
+   g_goalDifficulty = difficulty;
+   g_goalComplete = complete != 0;
+   g_goals.clear();
+   for (int i = 0; i < count; ++i) {
+      sGoal g;
+      g.desc = descs && descs[i] ? descs[i] : "";
+      g.fiction = fictions && fictions[i] ? fictions[i] : g.desc;
+      g.state = states ? states[i] : 0;
+      g_goals.push_back(g);
+   }
+   if (g_goalsModel)
+      g_goalsModel.DirtyAllVariables();
 }
 
 void ThiefModelsInit()
@@ -295,6 +342,19 @@ void ThiefModelsInit()
       c.RegisterTransformFunc("timestamp", timestamp);
       g_saveModel = c.GetModelHandle();
    }
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("thief_goals")) {
+      if (auto s = c.RegisterStruct<sGoal>()) {
+         s.RegisterMember("desc", &sGoal::desc);
+         s.RegisterMember("fiction", &sGoal::fiction);
+         s.RegisterMember("state", &sGoal::state);
+      }
+      c.RegisterArray<std::vector<sGoal>>();
+      c.Bind("objectives", &g_goals);
+      c.Bind("title", &g_goalTitle);
+      c.Bind("difficulty", &g_goalDifficulty);
+      c.Bind("complete", &g_goalComplete);
+      g_goalsModel = c.GetModelHandle();
+   }
    if (Rml::DataModelConstructor c = ctx->CreateDataModel("kex_user")) {
       if (auto s = c.RegisterStruct<sUser>()) {
          s.RegisterMember("name", &sUser::name);
@@ -314,7 +374,6 @@ void ThiefModelsInit()
    Register("thief", "missel_len_selected", missel_len_selected);
    Register("thief", "missel_idx_to_miss", missel_idx_to_miss);
    Register("thief", "missel_clear_stats", missel_clear_stats);
-   Register("thief", "refresh_save_slots", refresh_save_slots);
    Register("thief", "set_selected_slot", set_selected_slot);
    Register("thief", "get_selected_slot", get_selected_slot);
 }

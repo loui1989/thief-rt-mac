@@ -857,6 +857,10 @@ static cSimMenu* gpSimMenu = NULL;
 
 void SwitchToSimMenuMode(BOOL push) 
 {
+   // (the Remastered's own in-game menu: its objectives page, with the
+   // buttons down its side)
+   if (DarkKexUIShow("sim_goals.rml", push))
+      return;
    if (gpSimMenu)
    {
       cAutoIPtr<IPanelMode> panel = gpSimMenu->GetPanelMode(); 

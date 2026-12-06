@@ -7,6 +7,7 @@
 
 #include <appagg.h>
 #include <drksavui.h>
+#include <drkkexui.h>
 #include <gadtext.h>
 #include <drkpanl.h>
 #include <drkmislp.h>
@@ -201,6 +202,8 @@ static cLoadPanel* gpLoadPanel = NULL;
 
 void SwitchToLoadGameMode(BOOL push)
 {
+   if (DarkKexUIShow("load_game.rml", push))   // (the Remastered's own)
+      return;
    if (!gpLoadPanel)
       gpLoadPanel = new cLoadPanel; 
    if (gpLoadPanel)
@@ -382,6 +385,8 @@ static cSavePanel* gpSavePanel = NULL;
 
 void SwitchToSaveGameMode(BOOL push)
 {
+   if (DarkKexUIShow("save_game.rml", push))   // (the Remastered's own)
+      return;
    if (!gpSavePanel)
       gpSavePanel = new cSavePanel; 
 

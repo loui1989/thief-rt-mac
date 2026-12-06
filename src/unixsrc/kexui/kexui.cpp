@@ -463,6 +463,27 @@ bool Init(const char *rootPath, const char *languageName)
    Register("kex", "reload_all_documents", kex_reload_all_documents);
    RegisterGlobal("thief");
    RegisterGlobal("shock2");
+   // (a method KEX's RmlUi has and this one's Lua plugin hasn't: the next
+   // element to take the focus -- the pages use it to focus their first)
+   luaL_dostring(L(), R"(
+      if Element ~= nil then
+         Element.FindNextTabElement = function(self, current, forward)
+            for _, sel in ipairs({"[autofocus]", "save_slot", "main_link", "sim_button", "dialog_link",
+                                  "mission_start", "option_item", "menu_action"}) do
+               local e = self:QuerySelector(sel)
+               if e ~= nil then
+                  return e
+               end
+            end
+            return nil
+         end
+         for _, cls in ipairs({"Document", "ElementDocument"}) do
+            if _G[cls] ~= nil then
+               _G[cls].FindNextTabElement = Element.FindNextTabElement
+            end
+         end
+      end
+   )");
    g_ready = true;
    fprintf(stderr, "Remastered menus: ready (%s; %zu strings, %d fonts)\n", root.c_str(), g_strings.size(), loaded);
    return true;
@@ -735,11 +756,16 @@ bool Key(int sdlScancode, bool down, int modifiers)
       if (propagated && k == Rml::Input::KI_ESCAPE && !g_pages.empty()) {
          Rml::ElementList back;
          g_pages.back().doc->QuerySelectorAll(back, "[kex-goback]");
+         bool done = false;
          for (Rml::Element *e : back)
             if (e->IsVisible(true)) {
                e->Click();
+               done = true;
                break;
             }
+         // (a dialog without one: Escape closes it)
+         if (!done && g_pages.back().dialog)
+            CloseDialog();
       }
    } else
       propagated = g_context->ProcessKeyUp(k, modifiers);
