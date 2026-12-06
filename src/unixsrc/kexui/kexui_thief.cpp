@@ -607,8 +607,8 @@ void ThiefOptionsRefresh()
       std::string all;
       for (const char *name : kOptionNames)
          all += std::string(" ") + name + "=" + g_options[name];
-      fprintf(stderr, "Remastered menus: options (%s, model %s):%s\n", g_optionGet ? "read" : "no reader",
-              g_optionsModel ? "up" : "not up", all.c_str());
+      fprintf(stderr, "Remastered menus: options (%s, model %s, %p %zu):%s\n", g_optionGet ? "read" : "no reader",
+              g_optionsModel ? "up" : "not up", (void *)&g_options, g_options.size(), all.c_str());
    }
    if (!g_options["g_language"].empty())
       SetLanguage(g_options["g_language"].c_str());
@@ -902,8 +902,9 @@ void ThiefModelsInit()
                        static int traced = 0;
                        if (traced < 60 && getenv("KEXUI_TRACE")) {
                           ++traced;
-                          fprintf(stderr, "Remastered menus: option %s read as '%s' (type %c, '%s')\n", name.c_str(),
-                                  g_options[name].c_str(), char(v.GetType()), v.Get<Rml::String>().c_str());
+                          fprintf(stderr, "Remastered menus: option %s (%zu) read as '%s' (type %c, '%s') from %p (%zu)\n",
+                                  name.c_str(), name.size(), g_options[name].c_str(), char(v.GetType()),
+                                  v.Get<Rml::String>().c_str(), (void *)&g_options, g_options.size());
                        }
                     },
                     [name](const Rml::Variant &v) {
