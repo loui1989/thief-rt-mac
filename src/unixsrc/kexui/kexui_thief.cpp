@@ -897,7 +897,15 @@ void ThiefModelsInit()
    if (Rml::DataModelConstructor c = ctx->CreateDataModel("thief_options")) {
       for (const char *n : kOptionNames) {
          const std::string name = n;
-         c.BindFunc(name, [name](Rml::Variant &v) { v = option_variant(g_options[name]); },
+         c.BindFunc(name, [name](Rml::Variant &v) {
+                       v = option_variant(g_options[name]);
+                       static int traced = 0;
+                       if (traced < 60 && getenv("KEXUI_TRACE")) {
+                          ++traced;
+                          fprintf(stderr, "Remastered menus: option %s read as '%s' (type %c, '%s')\n", name.c_str(),
+                                  g_options[name].c_str(), char(v.GetType()), v.Get<Rml::String>().c_str());
+                       }
+                    },
                     [name](const Rml::Variant &v) {
                        std::string text = v.Get<Rml::String>();
                        if (v.GetType() == Rml::Variant::BOOL)
