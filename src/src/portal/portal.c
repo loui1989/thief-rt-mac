@@ -2432,6 +2432,37 @@ static unsigned int portal_rt_stamp;
 
 static int portal_rt_stat_cells, portal_rt_stat_entries, portal_rt_stat_max;
 
+// the lights that shine on a cell drawn on screen (the light-list's): what is
+// lit in view, for the ray tracer's choice when it has more lights than it
+// traces -- a lamp down the street seen lighting its wall kept before a
+// nearer one behind a wall
+static unsigned char portal_rt_light_seen_bits[PORTAL_RT_LIGHT_BITS / 8];
+
+static void portal_rt_mark_cell_seen(int c)
+{
+   ushort *lt;
+   int k;
+   if (c < 0 || c >= wr_num_cells || !WR_CELL(c))
+      return;
+   if (WR_CELL(c)->anim_light_index_list)
+      for (k = 0; k < WR_CELL(c)->num_anim_lights; ++k) {
+         const ushort l = WR_CELL(c)->anim_light_index_list[k];
+         portal_rt_light_seen_bits[l >> 3] |= (unsigned char)(1 << (l & 7));
+      }
+   lt = WR_CELL(c)->light_indices;
+   if (!lt)
+      return;
+   for (k = 1; k <= lt[0]; ++k)
+      portal_rt_light_seen_bits[lt[k] >> 3] |= (unsigned char)(1 << (lt[k] & 7));
+}
+
+int portal_rt_light_seen(int light)
+{
+   if (light < 0 || light >= PORTAL_RT_LIGHT_BITS)
+      return 0;
+   return (portal_rt_light_seen_bits[light >> 3] >> (light & 7)) & 1;
+}
+
 static void portal_rt_mark_cell_lights(int c)
 {
    ushort *lt;
@@ -2465,6 +2496,7 @@ static void portal_rt_find_lights(int start)
    int head = 0, tail = 0, i, visible = 0;
    static int frames;
    memset(portal_rt_light_bits, 0, sizeof(portal_rt_light_bits));
+   memset(portal_rt_light_seen_bits, 0, sizeof(portal_rt_light_seen_bits));
    portal_rt_stat_cells = portal_rt_stat_entries = portal_rt_stat_max = 0;
    if (wr_num_cells <= 0)
       return;
@@ -2491,6 +2523,7 @@ static void portal_rt_find_lights(int start)
    }
    for (i = 0; i < r_sorted_count && i < MAX_ACTIVE_REGIONS; ++i) {
       portal_rt_mark_cell_lights(active_regions[i]);
+      portal_rt_mark_cell_seen(active_regions[i]);
       if (active_regions[i] >= 0 && active_regions[i] < portal_rt_drawn_size)
          portal_rt_drawn[active_regions[i]] = portal_rt_stamp;
    }

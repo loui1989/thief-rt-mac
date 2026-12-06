@@ -14,6 +14,7 @@ BOOL g_fResPrintDrops;
 #include <mprintf.h>
 #include <appagg.h>
 #include <binrstyp.h>
+#include <mdlrstyp.h>
 #include <zipstfct.h>
 #include <pathutil.h>
 #include <search.h>
@@ -1317,6 +1318,106 @@ void cResMan::PreferHdTexture(cSearchPath* pPath, const char* const* ppNames, in
 	}
 }
 
+// A fan mission's copy of one of the game's own models (The Black Parade
+// ships 819 of them, byte for byte the original's) is passed over for a mod's
+// -- the Remastered's HD models (mods/thiefee) -- as its textures are
+// (PreferHdTexture). A model the mission changed keeps the mission's. So do
+// the creatures' calibrations (mesh/*.cal) with them, so that an HD creature
+// is laid out by its own.
+namespace
+{
+std::mutex g_modelMutex;
+std::unordered_map<std::string, bool> g_modelChoices;   // store path + name -> the mod's
+int g_modelLogged = 0, g_modelTaken = 0;
+
+bool ReadAll(IStore* pStore, const char* pName, std::vector<char>& out)
+{
+	IStoreStream* s = pStore ? pStore->OpenStream(pName, 0) : nullptr;
+	if (!s)
+		return false;
+	const long size = s->GetSize();
+	bool ok = size >= 0 && size < (64 << 20);
+	if (ok)
+	{
+		out.resize((size_t)size);
+		ok = size == 0 || s->Read(size, out.data()) == size;
+	}
+	s->Close();
+	s->Release();
+	return ok;
+}
+} // namespace
+
+void cResMan::PreferRemasteredModel(cSearchPath* pPath, const char* const* ppNames, int nNames,
+	const char* pRelPath, const char* pName, IStore** ppStore, IStore** ppCanon, int* pIndex)
+{
+	const char* fm = getenv("DARK_FM_PATH");
+	if (!fm || !fm[0] || getenv("DARK_HD_OVER_FM_OFF"))
+		return;
+	std::string fmRoot = NormalPath(fm);
+	while (!fmRoot.empty() && fmRoot.back() == '/')
+		fmRoot.pop_back();
+	if (!UnderPath(*ppCanon, fmRoot) && !UnderPath(*ppStore, fmRoot))
+		return;   // not the mission's own
+	IStore* stores[8] = {};
+	IStore* canons[8] = {};
+	int idx[8] = {};
+	const int n = pPath->FindEach(ppNames, nNames, pRelPath, stores, canons, idx, 8);
+	int mine = -1, alt = -1;
+	for (int k = 0; k < n && mine < 0; ++k)
+		if (UnderPath(canons[k], fmRoot) || UnderPath(stores[k], fmRoot))
+			mine = k;
+	for (int k = mine + 1; mine >= 0 && k < n && alt < 0; ++k)
+		if (!UnderPath(canons[k], fmRoot) && !UnderPath(stores[k], fmRoot))
+			alt = k;
+	const int base = n - 1;
+	if (alt >= 0 && mine >= 0 && base > alt)
+	{
+		const std::string key = NormalPath(stores[mine]->GetFullPathName()) + "|" + NormalPath(ppNames[idx[mine]]);
+		int choice = -1;
+		{
+			std::lock_guard<std::mutex> lock(g_modelMutex);
+			auto it = g_modelChoices.find(key);
+			if (it != g_modelChoices.end())
+				choice = it->second ? 1 : 0;
+		}
+		if (choice < 0)
+		{
+			std::vector<char> ours, theirs;
+			choice = ReadAll(stores[mine], ppNames[idx[mine]], ours) && ReadAll(stores[base], ppNames[idx[base]], theirs) &&
+			         ours.size() == theirs.size() && !ours.empty() && !memcmp(ours.data(), theirs.data(), ours.size());
+			std::lock_guard<std::mutex> lock(g_modelMutex);
+			g_modelChoices[key] = choice == 1;
+			if (choice == 1)
+				++g_modelTaken;
+			if (g_modelLogged < 40)
+			{
+				++g_modelLogged;
+				fprintf(stderr, "Models: %s: %s\n", ppNames[idx[mine]],
+					choice ? "the mod's (the mission's is the game's own, unchanged)" : "the mission's own");
+			}
+		}
+		if (choice == 1)
+		{
+			(*ppStore)->Release();
+			if (*ppCanon)
+				(*ppCanon)->Release();
+			*ppStore = stores[alt];
+			(*ppStore)->AddRef();
+			*ppCanon = canons[alt];
+			if (*ppCanon)
+				(*ppCanon)->AddRef();
+			*pIndex = idx[alt];
+		}
+	}
+	for (int k = 0; k < n; ++k)
+	{
+		stores[k]->Release();
+		if (canons[k])
+			canons[k]->Release();
+	}
+}
+
 IRes* cResMan::DoBind(const char* pName, const char* pTypeName, ISearchPath* pPath, const char* pRelPath, uint fBindFlags)
 {
 	if (!pName || pName[0] == '\0')
@@ -1393,6 +1494,10 @@ IRes* cResMan::DoBind(const char* pName, const char* pTypeName, ISearchPath* pPa
 			if (auto* pConcretePath = dynamic_cast<cSearchPath*>(pPath))
 				PreferHdTexture(pConcretePath, results.candidatePtrs, results.candidateCount,
 					results.pRelPath, pName, &results.pStore, &results.pFoundCanonStore, &foundIndex);
+		if (results.pStore && foundIndex >= 0 && !stricmp(pTypeName, RESTYPE_MODEL))
+			if (auto* pConcretePath = dynamic_cast<cSearchPath*>(pPath))
+				PreferRemasteredModel(pConcretePath, results.candidatePtrs, results.candidateCount,
+					results.pRelPath, pName, &results.pStore, &results.pFoundCanonStore, &foundIndex);
 
 		if (foundIndex >= 0)
 			strcpy(results.pFoundName, results.candidatePtrs[foundIndex]);
@@ -1414,6 +1519,14 @@ IRes* cResMan::DoBind(const char* pName, const char* pTypeName, ISearchPath* pPa
 
 		pStore = pPath->Find(pName, 0, &pCanonStore, pRelPath);
 		strcpy(pFullname, pName);
+		// (a creature's calibration, with its model)
+		if (pStore && strlen(pName) > 4 && !stricmp(pName + strlen(pName) - 4, ".cal"))
+			if (auto* pConcretePath = dynamic_cast<cSearchPath*>(pPath))
+			{
+				const char* names[1] = { pName };
+				int index = 0;
+				PreferRemasteredModel(pConcretePath, names, 1, pRelPath, pName, &pStore, &pCanonStore, &index);
+			}
 	}
 
 	if (!pStore)

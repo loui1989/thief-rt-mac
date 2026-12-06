@@ -89,7 +89,8 @@ extern "C" void objc_msgSend(void);
 #include "rt_backend_internal.h"
 #include "rt_font.h"
 extern "C" void PlatformLoadProgress(const char *stage);   // (platform_services.h)
-extern "C" float portal_rt_cell_walk(int cell);   // portal.c: feet walked, 0 on screen, < 0 out of reach
+extern "C" float portal_rt_cell_walk(int cell);
+extern "C" int portal_rt_light_seen(int light);   // portal.c: the light shines on a cell on screen   // portal.c: feet walked, 0 on screen, < 0 out of reach
 
 extern "C" const char *DarkContentFMPath(void);
 extern "C" const char *DarkContentBasePath(void);
@@ -543,7 +544,7 @@ struct RtTexture {
    float paneRgb[3] = {1, 1, 1};
 };
 
-void settle_job(RtTexture &t);
+void settle_job(RtTexture &t, bool keepPixels = true);
 
 uint32_t g_textureSerial = 0;
 std::deque<RtTexture> g_textures;   // never freed: world groups refer to them
@@ -640,7 +641,7 @@ void bleed_edges(std::vector<uint8_t> &rgba, int w, int h)
 
 void copy_pixels(RtTexture &t, int width, int height, const void *rgba, int rowBytes)
 {
-   settle_job(t);   // (a job reads the pixels)
+   settle_job(t, false);   // (a job reads the pixels: given them, if it is being made)
    t.pixelHashValid = false;
    t.width = width;
    t.height = height;
@@ -803,6 +804,9 @@ struct MatJob {
    int nw = 0, nh = 0;
    // 0 waiting, 1 being made, 2 done, 3 given up
    std::atomic<int> state{0};
+   // the pixels it is made from, when their texture let go of them while it
+   // was being made (settle_job): kept until it is done
+   std::vector<uint8_t> keep;
 };
 
 // a texture of a model's (obj/..., mesh/...), not the world's (fam/...)
@@ -943,14 +947,29 @@ MatPool &mat_pool()
 
 // The texture's job given up (or waited for, when it is being made): its
 // pixels are about to change or go.
-void settle_job(RtTexture &t)
+// A job being made keeps going on its own: it is given the pixels (the
+// texture's are about to change or go), and its result is not taken. Waiting
+// for it instead, a mission's textures let go of together (Escape to the
+// menu: every texture freed) waited for each one being made in turn while
+// the threads took up the next: the whole queue, 25 seconds of a frozen game.
+void settle_job(RtTexture &t, bool keepPixels)
 {
    if (!t.job)
       return;
    int waiting = 0;
-   if (!t.job->state.compare_exchange_strong(waiting, 3))
-      while (t.job->state.load() == 1)
-         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+   if (!t.job->state.compare_exchange_strong(waiting, 3)) {
+      if (keepPixels) {
+         while (t.job->state.load() == 1)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      } else if (t.job->state.load() == 1 && t.job->rgba == t.rgba.data()) {
+         // (the vector's buffer moves with it: the job's pointer stays good)
+         t.job->keep = std::move(t.rgba);
+         t.rgba.clear();
+      } else {
+         while (t.job->state.load() == 1)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+   }
    t.job.reset();
 }
 
@@ -1287,9 +1306,12 @@ const char *texture_name(RtTexture *t)
       }
       char plain[32];
       snprintf(plain, sizeof(plain), "dark.t%u", t->serial);
-      if (t->job && std::max(t->width, t->height) > 256) {
+      if (t->job && std::max(t->width, t->height) > 1024) {
          // a quick stand-in (every few texels) until its maps are made: a
-         // big texture in full costs a hitch, and is soon given again
+         // big texture in full costs a hitch, and is soon given again.
+         // (Only over 1024: at 256, a 512 texture's stand-in was half its
+         // size -- an animated wall's frames, each new one shown blurred,
+         // one of them for as long as the threads were busy elsewhere.)
          int sw = t->width, sh = t->height, step = 1;
          while (std::max(sw, sh) > 256) {
             sw = std::max(1, sw / 2);
@@ -4632,7 +4654,7 @@ void DestroyTexture(void *handle)
          w.second = nullptr;
    // as given finally (not a stand-in while its maps are made): kept a while
    const bool final = !t->job && !t->dirty;
-   settle_job(*t);
+   settle_job(*t, false);
    if (t->provided && final && g_active && !t->rgba.empty()) {
       const uint64_t k = texture_key(*t);
       if (!g_retired.count(k)) {
@@ -11713,8 +11735,19 @@ void flush_lights()
    // (at most so many, the strongest where the camera is -- with a reach too:
    // a courtyard's 160 lights within 30 m walked cost the graphics card twice
    // the direct light of a room's 15, most of them a faint touch far off)
-   const size_t keep = g_cfg.maxLights > 0 ? size_t(g_cfg.maxLights)
-                       : g_cfg.reach > 0 ? size_t(512) : g_pendingLights.size();
+   size_t keep = g_cfg.maxLights > 0 ? size_t(g_cfg.maxLights)
+                 : g_cfg.reach > 0 ? size_t(512) : g_pendingLights.size();
+   // The lights lighting what is on screen come first, and the cap gives way
+   // for them (up to twice it): with 64 of 155 traced, chosen nearest first,
+   // the lamps down Black Parade's streets came and went as you walked --
+   // lit walls in view going dark and lighting up again.
+   {
+      size_t seen = 0;
+      for (const PendingLight &L : g_pendingLights)
+         seen += L.id < 0x10000u && portal_rt_light_seen(int(L.id));
+      if (g_cfg.maxLights > 0)
+         keep = std::max(keep, std::min(seen, keep * 2));
+   }
    static std::unordered_map<uint32_t, uint32_t> s_chosen;   // id -> frame last chosen
    static uint32_t s_frame = 0;
    ++s_frame;
@@ -11729,6 +11762,11 @@ void flush_lights()
          const float reach = L.radius * kMetersPerUnit;
          if (L.radius > 0 && d > reach + 15.0f)
             score *= 0.05f;
+         // (lighting something on screen: before any that does not; and
+         // among those its distance counts less -- a far wall in view is lit
+         // by its own lamp, however far the camera is)
+         if (L.id < 0x10000u && portal_rt_light_seen(int(L.id)))
+            score = 1e6f + L.peak / std::max(d, 3.0f);
          auto it = s_chosen.find(L.id);
          if (it != s_chosen.end() && it->second + 1 == s_frame)
             score *= 1.5f;
