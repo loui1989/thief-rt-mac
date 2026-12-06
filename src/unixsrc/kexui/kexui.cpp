@@ -708,6 +708,8 @@ bool ReadData(const std::string &path, std::string &out)
    return false;
 }
 
+SoftwareRenderer &Renderer() { return g_renderer; }
+
 bool Ready() { return g_ready; }
 
 void SetAudioVolumes(float music, float sound) { AudioVolumes(music, sound); }

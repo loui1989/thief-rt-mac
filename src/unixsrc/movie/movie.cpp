@@ -6,11 +6,14 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -105,7 +108,7 @@ void CloseDecoder(Decoder &decoder)
     decoder.stream = -1;
 }
 
-bool OpenDecoder(AVFormatContext *format, AVMediaType type, Decoder &decoder)
+bool OpenDecoder(AVFormatContext *format, AVMediaType type, Decoder &decoder, int threads = 1)
 {
     const int stream = av_find_best_stream(format, type, -1, -1, nullptr, 0);
     if (stream < 0)
@@ -118,6 +121,7 @@ bool OpenDecoder(AVFormatContext *format, AVMediaType type, Decoder &decoder)
     if (!decoder.context ||
         avcodec_parameters_to_context(decoder.context,
                                       format->streams[stream]->codecpar) < 0 ||
+        (decoder.context->thread_count = threads, false) ||
         avcodec_open2(decoder.context, codec, nullptr) < 0)
     {
         CloseDecoder(decoder);
@@ -380,4 +384,193 @@ bool MovieBackendPlaySynchronous(const char *legacyPath, int volume)
     avformat_close_input(&format);
     return played;
 #endif
+}
+
+
+//------------------------------------------------------------
+// A film looping behind the Remastered menus (their kex_movie): decoded on a
+// thread of its own, each frame published at its time. Its clock runs only
+// while its frames are being asked for -- a page out of sight pauses it.
+//
+
+// (natural alignment: this file is built packed, and a mutex or an atomic
+// packed to a byte is no mutex at all)
+#pragma pack(push, 8)
+struct MovieLoop
+{
+    std::string path;
+    bool looping = true;
+    std::thread thread;
+    std::mutex lock;
+    std::atomic<bool> quit{false};
+    std::vector<uint8_t> front;
+    int width = 0, height = 0, serial = 0;
+    std::atomic<int64_t> lastAskedMs{0};
+};
+#pragma pack(pop)
+
+#ifdef DARK_HAVE_FFMPEG
+namespace
+{
+int64_t NowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        MovieClock::now().time_since_epoch()).count();
+}
+
+void RunMovieLoop(MovieLoop *loop)
+{
+    AVFormatContext *format = nullptr;
+    Decoder video;
+    if (avformat_open_input(&format, loop->path.c_str(), nullptr, nullptr) < 0 ||
+        avformat_find_stream_info(format, nullptr) < 0 ||
+        !OpenDecoder(format, AVMEDIA_TYPE_VIDEO, video, 0))   // (0: as many threads as it likes)
+    {
+        std::fprintf(stderr, "Could not decode menu movie: %s\n", loop->path.c_str());
+        if (format)
+            avformat_close_input(&format);
+        return;
+    }
+    const int w = video.context->width, h = video.context->height;
+    SwsContext *scaler = nullptr;
+    AVPixelFormat scalerFormat = AV_PIX_FMT_NONE;
+    AVFrame *frame = av_frame_alloc();
+    AVPacket *packet = av_packet_alloc();
+    std::vector<uint8_t> back((size_t)w * h * 4);
+    const double timeBase = av_q2d(format->streams[video.stream]->time_base);
+    double offset = 0.0, lastTime = 0.0, frameStep = 1.0 / 30.0;
+    int64_t firstStamp = AV_NOPTS_VALUE;
+    double played = 0.0;
+    int64_t tick = NowMs();
+    bool draining = false;
+
+    while (!loop->quit && frame && packet)
+    {
+        // the next frame: a packet in, a frame out (the file again at its end)
+        int got = avcodec_receive_frame(video.context, frame);
+        if (got == AVERROR(EAGAIN) && !draining)
+        {
+            const int read = av_read_frame(format, packet);
+            if (read < 0)
+            {
+                avcodec_send_packet(video.context, nullptr);   // (the rest out)
+                draining = true;
+            }
+            else
+            {
+                if (packet->stream_index == video.stream)
+                    avcodec_send_packet(video.context, packet);
+                av_packet_unref(packet);
+            }
+            continue;
+        }
+        if (got < 0)
+        {
+            if (!loop->looping)
+                break;
+            av_seek_frame(format, video.stream, 0, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(video.context);
+            draining = false;
+            offset = lastTime + frameStep;
+            firstStamp = AV_NOPTS_VALUE;
+            continue;
+        }
+        const int64_t stamp = frame->best_effort_timestamp;
+        if (firstStamp == AV_NOPTS_VALUE)
+            firstStamp = stamp == AV_NOPTS_VALUE ? 0 : stamp;
+        const double local = stamp == AV_NOPTS_VALUE ? (lastTime - offset + frameStep)
+                                                      : (stamp - firstStamp) * timeBase;
+        const double at = offset + std::max(0.0, local);
+        if (at > lastTime && at - lastTime < 0.5)
+            frameStep = at - lastTime;
+        lastTime = at;
+
+        if (!scaler || scalerFormat != (AVPixelFormat)frame->format)
+        {
+            sws_freeContext(scaler);
+            scalerFormat = (AVPixelFormat)frame->format;
+            scaler = sws_getContext(w, h, scalerFormat, w, h, AV_PIX_FMT_RGBA, SWS_BILINEAR,
+                                    nullptr, nullptr, nullptr);
+        }
+        if (scaler)
+        {
+            uint8_t *planes[] = { back.data() };
+            int strides[] = { w * 4 };
+            sws_scale(scaler, frame->data, frame->linesize, 0, h, planes, strides);
+        }
+        av_frame_unref(frame);
+
+        // its time: the clock moving only while the page is looked at
+        while (!loop->quit)
+        {
+            const int64_t now = NowMs();
+            if (now - loop->lastAskedMs.load() < 300)
+                played += (now - tick) / 1000.0;
+            tick = now;
+            if (played >= at || loop->serial == 0)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        if (played < at - 1.0 || played > at + 1.0)
+            played = at;   // (after a long pause, or far behind: from here)
+        std::lock_guard<std::mutex> guard(loop->lock);
+        loop->front.swap(back);
+        if (back.size() != loop->front.size())
+            back.resize(loop->front.size());
+        loop->width = w;
+        loop->height = h;
+        ++loop->serial;
+    }
+    sws_freeContext(scaler);
+    av_packet_free(&packet);
+    av_frame_free(&frame);
+    CloseDecoder(video);
+    avformat_close_input(&format);
+}
+}
+#endif
+
+void *MovieBackendLoopOpen(const char *path, int looping)
+{
+#ifdef DARK_HAVE_FFMPEG
+    if (!path || !*path)
+        return nullptr;
+    MovieLoop *loop = new MovieLoop;
+    loop->path = path;
+    loop->looping = looping != 0;
+    loop->lastAskedMs = NowMs();
+    loop->thread = std::thread(RunMovieLoop, loop);
+    return loop;
+#else
+    (void)path;
+    (void)looping;
+    return nullptr;
+#endif
+}
+
+int MovieBackendLoopFrame(void *handle, int lastSerial,
+                          void (*copy)(void *context, const void *rgba, int width, int height),
+                          void *context)
+{
+    MovieLoop *loop = static_cast<MovieLoop *>(handle);
+    if (!loop)
+        return 0;
+#ifdef DARK_HAVE_FFMPEG
+    loop->lastAskedMs = NowMs();
+#endif
+    std::lock_guard<std::mutex> guard(loop->lock);
+    if (loop->serial != lastSerial && loop->serial > 0 && copy)
+        copy(context, loop->front.data(), loop->width, loop->height);
+    return loop->serial;
+}
+
+void MovieBackendLoopClose(void *handle)
+{
+    MovieLoop *loop = static_cast<MovieLoop *>(handle);
+    if (!loop)
+        return;
+    loop->quit = true;
+    if (loop->thread.joinable())
+        loop->thread.join();
+    delete loop;
 }

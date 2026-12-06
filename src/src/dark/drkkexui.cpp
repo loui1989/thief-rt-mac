@@ -46,6 +46,7 @@ extern "C" {
 #include <tagfile.h>
 
 #include <appsfx.h>
+#include <movie_backend.h>
 #include <panltool.h>
 #include <platform_services.h>
 #include <drkcampaigns.h>
@@ -1169,6 +1170,7 @@ BOOL DarkKexUIInit(void)
    register_functions();
    mods_scan();
    mods_send();
+   kexui::SetVideoDecoder(MovieBackendLoopOpen, MovieBackendLoopFrame, MovieBackendLoopClose);
    kexui::SetMoviePlayer([](const char* path) { MoviePanelPath(path); });
    kexui::SetPortOptions(DarkRenderOptionsTitle(), DarkRenderOptionRows, DarkRenderOptionLabel,
                          DarkRenderOptionValue, DarkRenderOptionChange);

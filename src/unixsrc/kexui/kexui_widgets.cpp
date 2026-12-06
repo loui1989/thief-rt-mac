@@ -4,6 +4,7 @@
 // changes it, and the inner parts their style sheets draw (carouselvalue,
 // rangetrack/rangethumb, selectvalue, ...).
 #include "kexui.h"
+#include "kexui_internal.h"
 
 #include <RmlUi/Core.h>
 
@@ -337,6 +338,7 @@ Rml::ElementInstancerGeneric<KexRange> g_range;
 
 void RegisterWidgets()
 {
+   RegisterMovieElement();
    Rml::Factory::RegisterElementInstancer("kex_checkbox", &g_checkbox);
    Rml::Factory::RegisterElementInstancer("kex_carousel", &g_carousel);
    Rml::Factory::RegisterElementInstancer("kex_select", &g_select);

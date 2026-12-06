@@ -96,6 +96,11 @@ typedef void (*PortRowChange)(int row, int dir);
 void SetLanguage(const char *language);
 const char *Language();
 void RequestReload();
+// The pages' looping films (<kex_movie>): the game's decoder (movie.cpp)
+typedef void (*VideoCopy)(void *context, const void *rgba, int width, int height);
+void SetVideoDecoder(void *(*open)(const char *path, int looping),
+                     int (*frame)(void *handle, int lastSerial, VideoCopy copy, void *context),
+                     void (*close)(void *handle));
 // The Vault's films: played by the game's own player (a full path)
 void SetMoviePlayer(void (*play)(const char *path));
 // The menus' music and sounds: how loud (0..1)

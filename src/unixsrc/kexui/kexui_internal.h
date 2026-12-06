@@ -29,5 +29,10 @@ void VaultRegister();
 
 // (kexui.cpp)
 void RequestReload();
+class SoftwareRenderer;
+SoftwareRenderer &Renderer();
+
+// <kex_movie> (kexui_movie.cpp)
+void RegisterMovieElement();
 
 } // namespace kexui
