@@ -232,7 +232,7 @@ fi
 say "Configuring the engine"
 cmake -S src -B build "${CM[@]}" -DDARK_SQUIRREL_SOURCE="$ROOT/deps/src/squirrel" \
   -DDARK_OGG_SOURCE="$ROOT/deps/src/ogg" -DDARK_VORBIS_SOURCE="$ROOT/deps/src/vorbis" "${FFMPEG_ARG[@]}" "${RT_ARG[@]}" \
-  "${KEXUI_ARG[@]}" \
+  ${KEXUI_ARG[@]+"${KEXUI_ARG[@]}"} \
   > logs/configure.log 2>&1 || fail "CMake configure (see logs/configure.log)"
 
 say "Building the engine (the first build takes a few minutes)"
