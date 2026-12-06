@@ -907,6 +907,16 @@ void RequestReload() { g_reload = true; }
 
 static std::string g_language = "english";
 const char *Language() { return g_language.c_str(); }
+// (their pages' fonts for Japanese and Chinese: common.rcss's lang- themes)
+static void language_themes()
+{
+   if (!g_context)
+      return;
+   g_context->ActivateTheme("lang-ja", g_language == "japanese");
+   g_context->ActivateTheme("lang-zh-Hans", g_language == "chinese_hans");
+   g_context->ActivateTheme("lang-zh-Hant", g_language == "chinese_hant");
+}
+
 void SetLanguage(const char *language)
 {
    if (!language || !*language || g_language == language)
@@ -921,6 +931,7 @@ void SetLanguage(const char *language)
       return;
    }
    g_language = language;
+   language_themes();
    RequestReload();
 }
 const char *PortValue(int row) { return g_portValue ? g_portValue(row) : ""; }
@@ -1006,6 +1017,7 @@ bool Init(const char *rootPath, const char *languageName)
    // (a computer's: a keyboard and mouse)
    g_context->ActivateTheme("has-kbm", true);
    g_context->ActivateTheme("has-anymouse", true);
+   language_themes();
 
    // kexdata, before any page: the difficulty the pages share
    g_kexdata["difficulty"] = Rml::Variant(0);
