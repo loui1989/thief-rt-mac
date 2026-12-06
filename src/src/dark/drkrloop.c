@@ -39,6 +39,7 @@
 #include <render_rt.h>
 #endif
 #include <doorphys.h>
+#include <mprintf.h>
 #include <plyrmode.h>
 #include <playrobj.h>
 #include <objpos.h>
