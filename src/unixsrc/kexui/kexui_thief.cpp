@@ -603,6 +603,13 @@ void ThiefOptionsRefresh()
 {
    for (const char *name : kOptionNames)
       g_options[name] = g_optionGet ? (g_optionGet(name) ? g_optionGet(name) : "") : "0";
+   if (getenv("KEXUI_TRACE")) {
+      std::string all;
+      for (const char *name : kOptionNames)
+         all += std::string(" ") + name + "=" + g_options[name];
+      fprintf(stderr, "Remastered menus: options (%s, model %s):%s\n", g_optionGet ? "read" : "no reader",
+              g_optionsModel ? "up" : "not up", all.c_str());
+   }
    if (!g_options["g_language"].empty())
       SetLanguage(g_options["g_language"].c_str());
    if (g_optionsModel)
