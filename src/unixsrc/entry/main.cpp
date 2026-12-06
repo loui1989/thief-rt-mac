@@ -282,6 +282,14 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    // A test run (testdriver.h: THIEF_TEST_SCRIPT, the Mac's test agent) is
+    // silent: the game's sounds, the menus' and the movies' to no device.
+    if (getenv("THIEF_TEST_SCRIPT") && !getenv("THIEF_TEST_SOUND"))
+    {
+        setenv("ALSOFT_DRIVERS", "null", 1);
+        setenv("SDL_AUDIODRIVER", "dummy", 1);
+    }
+
     bool explicitContent = false;
     const char *requestedGamePath = nullptr;
     std::vector<const char *> arguments;

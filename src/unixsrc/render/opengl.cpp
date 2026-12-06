@@ -137,6 +137,15 @@ int scene_interval() { return g_vsyncSetting == 2 ? g_adaptiveInterval : g_vsync
 // this fraction of the screen's pixels, then scaled up to it (the HUD and
 // menus at full). On a Retina screen the full is near 4K.
 float g_renderScale = 1.0f;
+// ... and scaled up by MetalFX's spatial upscaler (gl_settings.txt
+// upscaler 1; macOS), else a plain bilinear stretch
+#ifdef DARK_GL_METALFX
+extern "C" int GlMetalFXAvailable(void);
+extern "C" int GlMetalFXUpscale(unsigned readFbo, int inW, int inH, unsigned drawFbo, int outW, int outH);
+bool g_metalfx = true;
+#else
+bool g_metalfx = false;
+#endif
 const float kRenderScales[] = {1.0f, 0.85f, 0.75f, 0.67f, 0.5f};
 // the 3D view's own framebuffer, while the scale is under 1
 GLuint g_sceneFbo = 0, g_sceneColorRb = 0, g_sceneDepthRb = 0;
@@ -175,6 +184,8 @@ void load_gl_settings()
             g_vsyncSetting = std::clamp(int(value), 0, 2);
          else if (!strcmp(key, "render_scale"))
             g_renderScale = std::clamp(value, 0.25f, 1.0f);
+         else if (!strcmp(key, "upscaler"))
+            g_metalfx = value != 0.0f;
       fclose(f);
    } else if (FILE *w = fopen(path.c_str(), "w")) {
       // (written once with the default, to be edited)
@@ -264,9 +275,17 @@ void scene_fbo_end()
    g_sceneFboOn = false;
    int dw = 0, dh = 0;
    window_drawable_size(dw, dh);
-   glBindFramebuffer(GL_READ_FRAMEBUFFER, g_sceneFbo);
    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
    glDrawBuffer(GL_BACK);
+#ifdef DARK_GL_METALFX
+   if (g_metalfx && (g_sceneW != dw || g_sceneH != dh) && GlMetalFXUpscale(g_sceneFbo, g_sceneW, g_sceneH, 0, dw, dh)) {
+      glBindFramebuffer(GL_FRAMEBUFFER, 0);
+      glReadBuffer(GL_BACK);
+      return;
+   }
+#endif
+   glBindFramebuffer(GL_READ_FRAMEBUFFER, g_sceneFbo);
+   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
    glBlitFramebuffer(0, 0, g_sceneW, g_sceneH, 0, 0, dw, dh, GL_COLOR_BUFFER_BIT,
                      g_sceneW == dw && g_sceneH == dh ? GL_NEAREST : GL_LINEAR);
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1817,7 +1836,7 @@ bool draw_vertices(GLenum primitive, const sRenderBackendVertex *vertices, int c
 namespace glpanel {
 bool g_open = false;
 int g_row = 0;
-enum { kShadow, kMinLight, kDynLights, kDynShadows, kDynBump, kScale, kVsync, kFps, kRows };
+enum { kShadow, kMinLight, kDynLights, kDynShadows, kDynBump, kScale, kUpscaler, kVsync, kFps, kRows };
 Texture *g_font = nullptr, *g_white = nullptr;
 
 std::string settings_path()
@@ -1835,9 +1854,9 @@ std::string settings_path()
 void save()
 {
    if (FILE *w = fopen(settings_path().c_str(), "w")) {
-      fprintf(w, "min_light %.2f\nshadow_alert %d\nfps %d\ndynamic_lights %d\nlight_shadows %d\nshadow_size %d\nbump_maps %d\nvsync %d\nrender_scale %.2f\n",
+      fprintf(w, "min_light %.2f\nshadow_alert %d\nfps %d\ndynamic_lights %d\nlight_shadows %d\nshadow_size %d\nbump_maps %d\nvsync %d\nrender_scale %.2f\nupscaler %d\n",
               g_minLight, g_PlayerShadowAlert, g_glFps ? 1 : 0, g_dynMaxSetting, g_dynShadowsSetting ? 1 : 0,
-              g_dynShadowSizeSetting, g_dynBumpSetting ? 1 : 0, g_vsyncSetting, g_renderScale);
+              g_dynShadowSizeSetting, g_dynBumpSetting ? 1 : 0, g_vsyncSetting, g_renderScale, g_metalfx ? 1 : 0);
       fclose(w);
    }
 }
@@ -1851,6 +1870,7 @@ const char *label(int row)
    case kDynShadows: return "Shadows from objects";
    case kDynBump: return "Bump maps";
    case kScale: return "Resolution";
+   case kUpscaler: return "  Scaled up by";
    case kVsync: return "V-sync";
    default: return "FPS counter";
    }
@@ -1873,6 +1893,13 @@ std::string value(int row)
    case kDynShadows: return g_dynShadowsSetting ? "On" : "Off";
    case kDynBump: return g_dynBumpSetting ? "On (real-time lights)" : "Off";
    case kVsync: return g_vsyncSetting == 2 ? "Adaptive" : g_vsyncSetting ? "On" : "Off (unlocked, may tear)";
+   case kUpscaler:
+#ifdef DARK_GL_METALFX
+      if (!GlMetalFXAvailable()) return "Bilinear (MetalFX: not on this Mac)";
+      return g_metalfx ? "MetalFX" : "Bilinear";
+#else
+      return "Bilinear";
+#endif
    case kScale: {
       int dw = 0, dh = 0;
       window_drawable_size(dw, dh);
@@ -1900,6 +1927,11 @@ void change(int row, int dir)
    }
    case kDynShadows: g_dynShadowsSetting = !g_dynShadowsSetting; break;
    case kDynBump: g_dynBumpSetting = !g_dynBumpSetting; break;
+   case kUpscaler:
+#ifdef DARK_GL_METALFX
+      g_metalfx = !g_metalfx && GlMetalFXAvailable();
+#endif
+      break;
    case kScale: {
       const int n = int(sizeof(kRenderScales) / sizeof(kRenderScales[0]));
       int at = 0;
