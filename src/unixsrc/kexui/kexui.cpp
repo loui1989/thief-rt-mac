@@ -31,8 +31,8 @@ bool g_ready = false;
 double g_time = 0.0;
 Rml::Context *g_context = nullptr;
 SoftwareRenderer g_renderer;
-std::map<std::string, std::string> g_strings;   // "main:newGame" -> "New Game"
-std::map<std::string, std::string> g_anySection; // "newGame" -> its first section's
+StrMap<std::string> g_strings;   // "main:newGame" -> "New Game"
+StrMap<std::string> g_anySection; // "newGame" -> its first section's
 int g_modifiers = 0;
 Image g_cursor;
 int g_mouseX = -1, g_mouseY = -1;
@@ -213,7 +213,7 @@ private:
    static uint32_t le32(const unsigned char *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (uint32_t(p[3]) << 24); }
    static uint16_t le16(const unsigned char *p) { return uint16_t(p[0] | (p[1] << 8)); }
    std::string m_path;
-   std::map<std::string, Entry> m_entries;
+   StrMap<Entry> m_entries;
 };
 
 std::string g_source;   // the Remastered's folder (the installer wrote it down)
@@ -619,7 +619,7 @@ int table_index(lua_State *l)
    lua_getmetatable(l, 1);
    lua_getfield(l, -1, "__kexui_name");
    const char *table = lua_tostring(l, -1);
-   static std::set<std::string> told;
+   static StrSet told;
    const std::string full = std::string(table ? table : "?") + "." + (name ? name : "?");
    if (told.insert(full).second)
       fprintf(stderr, "Remastered menus: %s() is not there yet (answered nil)\n", full.c_str());
@@ -648,7 +648,7 @@ void ensure_table(const char *table)
 
 // ---- kexdata: values the pages share (the difficulty chosen) --------------
 
-std::map<std::string, Rml::Variant> g_kexdata;
+StrMap<Rml::Variant> g_kexdata;
 Rml::DataModelHandle g_kexdataModel;
 
 int kexdata_bind(lua_State *l)
@@ -911,7 +911,7 @@ void SetLanguage(const char *language)
 {
    if (!language || !*language || g_language == language)
       return;
-   std::map<std::string, std::string> keep, keepAny;
+   StrMap<std::string> keep, keepAny;
    keep.swap(g_strings);
    keepAny.swap(g_anySection);
    load_strings(g_root + "/localization/loc_" + language + ".txt");

@@ -4,7 +4,27 @@
 
 #include <string>
 
+#include <map>
+#include <set>
+#include <string>
+
 namespace kexui {
+
+// The game's own sources are built with their structures packed
+// (-fpack-struct=1), and a std::map's node packed is not the same as here: a
+// std::map<std::string, std::string> of the game's and one of these had the
+// same template code (the linker keeps one), and on the Mac that was the
+// packed one -- the options read back empty. Containers keyed by a type of
+// this file's own are instantiated apart.
+namespace {
+struct StrLess
+{
+   bool operator()(const std::string &a, const std::string &b) const { return a < b; }
+};
+} // namespace
+template <class V> using StrMap = std::map<std::string, V, StrLess>;
+using StrSet = std::set<std::string, StrLess>;
+
 
 // A file the pages name ("menu/main.rml", "/vault/x.jpg?pixelated=true"):
 // ours as made here, then the unpacked menus' folder, then the Remastered's

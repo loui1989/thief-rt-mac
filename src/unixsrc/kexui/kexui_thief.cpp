@@ -253,7 +253,7 @@ const char *const kOptionNames[] = {
    // the port's own (the Video page: kexui.cpp's)
    "window_mode", "renderer",
 };
-std::map<std::string, std::string> g_options;
+StrMap<std::string> g_options;
 OptionGet g_optionGet = nullptr;
 OptionSet g_optionSet = nullptr;
 Rml::DataModelHandle g_optionsModel;
