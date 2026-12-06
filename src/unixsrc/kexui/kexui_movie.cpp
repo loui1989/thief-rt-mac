@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -134,6 +135,77 @@ private:
 
 Rml::ElementInstancerGeneric<KexMovie> g_movie;
 
+// ---- <shop_model objid="N">: the game's own picture of an item ---------------
+
+int (*g_paint)(int, int, int, int, int, uint32_t *) = nullptr;
+
+class KexItemModel : public Rml::Element
+{
+public:
+   explicit KexItemModel(const Rml::String &tag) : Rml::Element(tag) {}
+   ~KexItemModel() override { release(); }
+
+protected:
+   void OnRender() override
+   {
+      Rml::Element::OnRender();
+      const int objid = GetAttribute<int>("objid", 0);
+      const Rml::Vector2f size = GetBox().GetSize(Rml::BoxArea::Content);
+      if (!g_paint || objid == 0 || size.x < 4 || size.y < 4)
+         return;
+      const int w = std::min(512, int(size.x + 0.5f)), h = std::min(512, int(size.y + 0.5f));
+      // the chosen one turns (as the classic shop's did); the rest are drawn once
+      const bool turning = IsClassSet("help");
+      const int angle = turning ? int(Rml::GetSystemInterface()->GetElapsedTime() * 16384.0) & 0xffff : 0x4000;
+      if (objid != m_objid || w != m_w || h != m_h || (turning && angle != m_angle)) {
+         m_pixels.assign(size_t(w) * h, 0);
+         m_ok = g_paint(objid, w, h, angle, turning ? 1 : 0, m_pixels.data()) != 0;
+         if (m_ok) {
+            if (!m_texture)
+               m_texture = kexui::Renderer().CreateDynamicTexture(w, h);
+            kexui::Renderer().UpdateDynamicTexture(m_texture, m_pixels.data(), w, h);
+         }
+         if (w != m_w || h != m_h || !m_geometry) {
+            if (m_geometry)
+               kexui::Renderer().ReleaseGeometry(m_geometry);
+            const Rml::ColourbPremultiplied white(255, 255, 255, 255);
+            Rml::Vertex v[4];
+            v[0] = {{0, 0}, white, {0, 0}};
+            v[1] = {{size.x, 0}, white, {1, 0}};
+            v[2] = {{size.x, size.y}, white, {1, 1}};
+            v[3] = {{0, size.y}, white, {0, 1}};
+            const int idx[6] = {0, 1, 2, 0, 2, 3};
+            m_geometry =
+               kexui::Renderer().CompileGeometry(Rml::Span<const Rml::Vertex>(v, 4), Rml::Span<const int>(idx, 6));
+         }
+         m_objid = objid;
+         m_w = w;
+         m_h = h;
+         m_angle = angle;
+      }
+      if (m_ok && m_texture && m_geometry)
+         kexui::Renderer().RenderGeometry(m_geometry, GetAbsoluteOffset(Rml::BoxArea::Content), m_texture);
+   }
+
+private:
+   void release()
+   {
+      if (m_geometry)
+         kexui::Renderer().ReleaseGeometry(m_geometry);
+      if (m_texture)
+         kexui::Renderer().ReleaseTexture(m_texture);
+      m_geometry = 0;
+      m_texture = 0;
+   }
+   std::vector<uint32_t> m_pixels;
+   int m_objid = 0, m_w = 0, m_h = 0, m_angle = -1;
+   bool m_ok = false;
+   Rml::TextureHandle m_texture = 0;
+   Rml::CompiledGeometryHandle m_geometry = 0;
+};
+
+Rml::ElementInstancerGeneric<KexItemModel> g_itemModel;
+
 } // namespace
 
 void SetVideoDecoder(void *(*open)(const char *path, int looping),
@@ -145,6 +217,96 @@ void SetVideoDecoder(void *(*open)(const char *path, int looping),
    g_close = close;
 }
 
-void RegisterMovieElement() { Rml::Factory::RegisterElementInstancer("kex_movie", &g_movie); }
+// ---- <thief_map>: the map page's picture, as large as fits -------------------
+
+namespace {
+std::vector<uint32_t> g_mapPixels;
+int g_mapW = 0, g_mapH = 0, g_mapSerial = 0;
+
+class KexMap : public Rml::Element
+{
+public:
+   explicit KexMap(const Rml::String &tag) : Rml::Element(tag) {}
+   ~KexMap() override
+   {
+      if (m_geometry)
+         kexui::Renderer().ReleaseGeometry(m_geometry);
+      if (m_texture)
+         kexui::Renderer().ReleaseTexture(m_texture);
+   }
+
+protected:
+   void OnRender() override
+   {
+      Rml::Element::OnRender();
+      if (g_mapPixels.empty())
+         return;
+      const Rml::Vector2f size = GetBox().GetSize(Rml::BoxArea::Content);
+      if (size.x < 4 || size.y < 4)
+         return;
+      if (m_serial != g_mapSerial) {
+         if (!m_texture)
+            m_texture = kexui::Renderer().CreateDynamicTexture(g_mapW, g_mapH);
+         kexui::Renderer().UpdateDynamicTexture(m_texture, g_mapPixels.data(), g_mapW, g_mapH);
+         m_size = Rml::Vector2f(-1, -1);
+         m_serial = g_mapSerial;
+      }
+      if (!m_geometry || size != m_size) {
+         if (m_geometry)
+            kexui::Renderer().ReleaseGeometry(m_geometry);
+         // the page whole, as large as fits, in the middle
+         const float fit = std::min(size.x / g_mapW, size.y / g_mapH);
+         const float w = g_mapW * fit, h = g_mapH * fit, x = (size.x - w) / 2, y = (size.y - h) / 2;
+         const Rml::ColourbPremultiplied white(255, 255, 255, 255);
+         Rml::Vertex v[4];
+         v[0] = {{x, y}, white, {0, 0}};
+         v[1] = {{x + w, y}, white, {1, 0}};
+         v[2] = {{x + w, y + h}, white, {1, 1}};
+         v[3] = {{x, y + h}, white, {0, 1}};
+         const int idx[6] = {0, 1, 2, 0, 2, 3};
+         m_geometry =
+            kexui::Renderer().CompileGeometry(Rml::Span<const Rml::Vertex>(v, 4), Rml::Span<const int>(idx, 6));
+         m_size = size;
+      }
+      kexui::Renderer().RenderGeometry(m_geometry, GetAbsoluteOffset(Rml::BoxArea::Content), m_texture);
+   }
+
+private:
+   int m_serial = -1;
+   Rml::TextureHandle m_texture = 0;
+   Rml::CompiledGeometryHandle m_geometry = 0;
+   Rml::Vector2f m_size{-1, -1};
+};
+
+Rml::ElementInstancerGeneric<KexMap> g_mapElement;
+} // namespace
+
+void ThiefSetMapPicture(const uint32_t *rgba, int w, int h)
+{
+   if (!rgba || w <= 0 || h <= 0) {
+      g_mapPixels.clear();
+      return;
+   }
+   // (premultiplied, as the renderer has its pictures)
+   g_mapPixels.resize(size_t(w) * h);
+   for (size_t i = 0; i < g_mapPixels.size(); ++i) {
+      const uint32_t c = rgba[i], a = c >> 24;
+      g_mapPixels[i] = a == 255 ? c
+                                : (((c & 255) * a / 255) | ((((c >> 8) & 255) * a / 255) << 8) |
+                                   ((((c >> 16) & 255) * a / 255) << 16) | (a << 24));
+   }
+   g_mapW = w;
+   g_mapH = h;
+   ++g_mapSerial;
+}
+
+void SetItemPainter(int (*paint)(int objid, int w, int h, int angle, int turning, uint32_t *rgba)) { g_paint = paint; }
+
+void RegisterMovieElement()
+{
+   Rml::Factory::RegisterElementInstancer("kex_movie", &g_movie);
+   Rml::Factory::RegisterElementInstancer("shop_model", &g_itemModel);
+   Rml::Factory::RegisterElementInstancer("thief_map", &g_mapElement);
+}
 
 } // namespace kexui

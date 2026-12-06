@@ -9,6 +9,13 @@ BOOL DarkKexUIInit(void) { return FALSE; }
 void DarkKexUITerm(void) {}
 BOOL DarkKexUIOn(void) { return FALSE; }
 BOOL DarkKexUIShow(const char*, BOOL) { return FALSE; }
+BOOL DarkKexUIPanelEnter(const char*) { return FALSE; }
+void DarkKexUIPanelFrame(const char*) {}
+void DarkKexUIPanelSuspend(void) {}
+void DarkKexUIPanelExit(void) {}
+void DarkKexUILoading(BOOL, BOOL, void (*)(void), void (*)(void)) {}
+void DarkKexUILoadProgress(double) {}
+void DarkKexUIRefreshGoals(void) {}
 
 #else
 
@@ -46,6 +53,7 @@ extern "C" {
 #include <tagfile.h>
 
 #include <appsfx.h>
+#include <drkamap.h>
 #include <movie_backend.h>
 #include <panltool.h>
 #include <platform_services.h>
@@ -404,11 +412,81 @@ int thief_delete_game(lua_State* l)
    return 0;
 }
 
-int thief_map_get_player_page(lua_State* l) { lua_pushnil(l); return 1; }
-int thief_map_get_page(lua_State* l) { lua_pushinteger(l, 0); return 1; }
-int thief_map_get_page_range(lua_State* l) { lua_pushinteger(l, 0); lua_pushinteger(l, 0); return 2; }
-int thief_map_set_page(lua_State* l) { lua_pushboolean(l, 0); return 1; }
-int thief_map_refresh(lua_State*) { return 0; }
+// The map (pre_map.rml, sim_map.rml): the mission's pages, as the classic
+// map has them (drkamap.cpp), one shown at a time.
+int g_mapPage = -1;
+
+bool map_range(int& lo, int& hi)
+{
+   lo = hi = 0;
+   return DarkAutomapPageRange(&lo, &hi) != FALSE;
+}
+
+int thief_map_get_player_page(lua_State* l)
+{
+   int lo, hi;
+   const int page = DarkAutomapPlayerPage();
+   if (page >= 0 && map_range(lo, hi) && page >= lo && page <= hi)
+      lua_pushinteger(l, page);
+   else
+      lua_pushnil(l);
+   return 1;
+}
+
+int thief_map_get_page(lua_State* l)
+{
+   int lo, hi;
+   if (!map_range(lo, hi))
+      lo = hi = 0;
+   if (g_mapPage < lo || g_mapPage > hi)
+      g_mapPage = lo;
+   lua_pushinteger(l, g_mapPage);
+   return 1;
+}
+
+int thief_map_get_page_range(lua_State* l)
+{
+   int lo, hi;
+   if (!map_range(lo, hi))
+      lo = hi = 0;
+   lua_pushinteger(l, lo);
+   lua_pushinteger(l, hi);
+   return 2;
+}
+
+int thief_map_set_page(lua_State* l)
+{
+   int lo, hi;
+   const int page = (int)luaL_optinteger(l, 1, 0);
+   // (their "page 1" for the first: the classic mission's first page may be 0 or 1)
+   const bool ok = map_range(lo, hi) && page >= lo && page <= hi;
+   if (ok)
+      g_mapPage = page;
+   else if (map_range(lo, hi) && (g_mapPage < lo || g_mapPage > hi))
+      g_mapPage = lo;
+   lua_pushboolean(l, ok);
+   return 1;
+}
+
+int thief_map_refresh(lua_State*)
+{
+   int lo, hi;
+   if (!map_range(lo, hi)) {
+      kexui::ThiefSetMapPages(0, 1);
+      kexui::ThiefSetMapPicture(nullptr, 0, 0);
+      return 0;
+   }
+   if (g_mapPage < lo || g_mapPage > hi)
+      g_mapPage = lo;
+   int w = 0, h = 0;
+   unsigned int* px = nullptr;
+   if (DarkAutomapPicture(g_mapPage, &w, &h, &px))
+      kexui::ThiefSetMapPicture(px, w, h);
+   else
+      kexui::ThiefSetMapPicture(nullptr, 0, 0);
+   kexui::ThiefSetMapPages(g_mapPage - lo, hi - lo + 1);
+   return 0;
+}
 
 
 //------------------------------------------------------------
@@ -663,6 +741,31 @@ void options_ready()
    done = true;
    options_load();
    kexui::ThiefOptionsInit(option_get, option_set);
+}
+
+// the loading screen's "Continue" and difficulty (drkdebrf.cpp's, DarkKexUILoading)
+void (*g_loaderGoOn)(void) = nullptr;
+void (*g_loaderCycle)(void) = nullptr;
+
+int thief_loader_continue(lua_State*)
+{
+   if (g_loaderGoOn)
+      g_loaderGoOn();
+   return 0;
+}
+
+int thief_loader_cycle_diff(lua_State*)
+{
+   if (g_loaderCycle)
+      g_loaderCycle();
+   thief_refresh_objectives(nullptr);
+   return 0;
+}
+
+int thief_loader_reset(lua_State*)
+{
+   thief_refresh_objectives(nullptr);
+   return 0;
 }
 
 int thief_save_config(lua_State*)
@@ -1046,6 +1149,9 @@ void register_functions()
    kexui::Register("thief", "map_set_page", thief_map_set_page);
    kexui::Register("thief", "map_refresh", thief_map_refresh);
    kexui::Register("thief", "save_config", thief_save_config);
+   kexui::Register("thief", "loader_continue", thief_loader_continue);
+   kexui::Register("thief", "loader_cycle_diff", thief_loader_cycle_diff);
+   kexui::Register("thief", "loader_reset", thief_loader_reset);
    kexui::Register("thief", "build_campaign_list", thief_build_campaign_list);
    kexui::Register("shock2", "mods_add", mods_add);
    kexui::Register("shock2", "mods_remove", mods_remove);
@@ -1069,6 +1175,17 @@ bool ui_event_hook(const void* ev)
    return kexui::HandleSDLEvent(ev);
 }
 
+void ui_frame()
+{
+   int dw = 0, dh = 0, ww = 0, wh = 0, w = 0, h = 0;
+   DarkRenderGetDrawableSize(&dw, &dh);
+   DarkRenderGetWindowSize(&ww, &wh);
+   kexui::FrameSize(dw, dh, w, h);
+   kexui::SetFrameGeometry(w, h, ww, wh);
+   const uint32_t* px = kexui::Render(w, h, seconds_now());
+   DarkRenderSetUIFrame(px, w, h);
+}
+
 class cKexUIPanel : public cDarkPanel
 {
 public:
@@ -1083,16 +1200,7 @@ public:
 protected:
    void OnEscapeKey() {}   // (their pages take Escape)
 
-   void Frame()
-   {
-      int dw = 0, dh = 0, ww = 0, wh = 0, w = 0, h = 0;
-      DarkRenderGetDrawableSize(&dw, &dh);
-      DarkRenderGetWindowSize(&ww, &wh);
-      kexui::FrameSize(dw, dh, w, h);
-      kexui::SetFrameGeometry(w, h, ww, wh);
-      const uint32_t* px = kexui::Render(w, h, seconds_now());
-      DarkRenderSetUIFrame(px, w, h);
-   }
+   void Frame() { ui_frame(); }
 
    void OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
    {
@@ -1191,6 +1299,68 @@ void DarkKexUITerm(void)
 BOOL DarkKexUIOn(void)
 {
    return g_on;
+}
+
+BOOL DarkKexUIPanelEnter(const char* page)
+{
+   if (!g_on)
+      return FALSE;
+   options_ready();
+   kexui::CloseAll();
+   kexui::PushMenu(page);
+   DarkRenderSetUIEventHook(ui_event_hook);
+   ui_frame();
+   return TRUE;
+}
+
+void DarkKexUIPanelFrame(const char* page)
+{
+   if (!g_on)
+      return;
+   if (!kexui::Showing() && page)
+      kexui::PushMenu(page);
+   DarkRenderSetUIEventHook(ui_event_hook);
+   ui_frame();
+}
+
+void DarkKexUIPanelSuspend(void)
+{
+   if (!g_on)
+      return;
+   DarkRenderSetUIEventHook(nullptr);
+   DarkRenderSetUIFrame(nullptr, 0, 0);
+}
+
+void DarkKexUIPanelExit(void)
+{
+   if (!g_on)
+      return;
+   DarkRenderSetUIEventHook(nullptr);
+   DarkRenderSetUIFrame(nullptr, 0, 0);
+   kexui::CloseAll();
+}
+
+void DarkKexUILoading(BOOL waiting, BOOL savegame, void (*goOn)(void), void (*cycleDifficulty)(void))
+{
+   if (!g_on)
+      return;
+   g_loaderGoOn = goOn;
+   g_loaderCycle = cycleDifficulty;
+   kexui::ThiefSetLoading(waiting, savegame, 0, 0);
+}
+
+void DarkKexUILoadProgress(double fraction)
+{
+   if (!g_on)
+      return;
+   kexui::ThiefSetLoadProgress(float(std::clamp(fraction, 0.0, 1.0)), 1.0f);
+   ui_frame();
+}
+
+void DarkKexUIRefreshGoals(void)
+{
+   if (g_on)
+      thief_refresh_objectives(nullptr);
 }
 
 BOOL DarkKexUIShow(const char* page, BOOL push)

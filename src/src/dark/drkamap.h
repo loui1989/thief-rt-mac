@@ -57,4 +57,11 @@ EXTERN void DarkAutomapSetLocationVisited( int page, int location );
 
 
 
+// The Remastered menus' map (drkkexui.cpp): the mission's pages, the page
+// the player is on (-1: none), a page as a picture (RGBA, w x h; kept until
+// the next call)
+EXTERN BOOL DarkAutomapPageRange(int* minPage, int* maxPage);
+EXTERN int DarkAutomapPlayerPage(void);
+EXTERN BOOL DarkAutomapPicture(int page, int* w, int* h, unsigned int** pixels);
+
 #endif // __DRKAMAP_H

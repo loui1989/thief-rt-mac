@@ -42,6 +42,7 @@
 //
 // INCLUDE THESE LAST
 // 
+#include <drkitempic.h>
 #include <dbmem.h>
 #include <initguid.h>
 #include <amapguid.h>
@@ -1334,3 +1335,103 @@ static void init_commands()
    COMMANDS(commands,HK_ALL); 
 }
 
+//------------------------------------------------------------
+// The Remastered menus' map (drkkexui.cpp): a page as a picture -- the page,
+// the areas visited tinted, where the player is brightest -- as the classic
+// map drew it, into RGBA.
+//
+
+BOOL DarkAutomapPageRange(int* minPage, int* maxPage)
+{
+   AutoAppIPtr(QuestData); 
+   if (!pQuestData->Exists(MIN_PAGE_QVAR) || !pQuestData->Exists(MAX_PAGE_QVAR))
+      return FALSE; 
+   *minPage = pQuestData->Get(MIN_PAGE_QVAR); 
+   *maxPage = pQuestData->Get(MAX_PAGE_QVAR); 
+   return *maxPage >= *minPage; 
+}
+
+int DarkAutomapPlayerPage(void)
+{
+   if (!PlayerObject() || !g_pRooms)
+      return -1; 
+   sAutomapProperty* prop = map_player_pos(); 
+   return prop ? (int)prop->page : -1; 
+}
+
+BOOL DarkAutomapPicture(int page, int* outW, int* outH, unsigned int** outPixels)
+{
+   static cDynArray<uint32_t> pixels; 
+   const sMissionData* missdata = GetMissionData(); 
+   if (!missdata || page < 0 || page >= MAX_AMAP_PAGES)
+      return FALSE; 
+   char buf[96]; 
+   sprintf(buf,"%s/page%03d",missdata->path,page); 
+   IImageSource* mapsrc = FetchUIImage(buf); 
+   if (!mapsrc)
+      return FALSE; 
+   grs_bitmap* map = (grs_bitmap*)mapsrc->Lock(); 
+   const int w = map->w, h = map->h; 
+   pixels.SetSize(w*h); 
+   BOOL ok = DarkBitmapRGBA(map,NULL,&pixels[0]); 
+   mapsrc->Unlock(); 
+   SafeRelease(mapsrc); 
+   if (!ok)
+      return FALSE; 
+
+   sAutomapProperty* prop = PlayerObject() && g_pRooms ? map_player_pos() : NULL; 
+   if (prop)
+      DarkAutomapSetLocationVisited(prop->page,prop->location); 
+   const ulong* visited = (missdata->num >= 0 && missdata->num < MAX_MISSION_MAPS)
+                          ? &(gVisited.visited[missdata->num][page][0]) : NULL; 
+
+   cRectArray rects; 
+   sprintf(buf,"%s/p%03dra",missdata->path,page); 
+   FetchUIRects(buf,rects); 
+   int decals = rects.Size(); 
+   if (decals > MAX_AMAP_DECALS_PER_PAGE)
+      decals = MAX_AMAP_DECALS_PER_PAGE; 
+   const int here = (prop && (int)prop->page == page && gImEverywhere == 0) ? (int)prop->location : -1; 
+   cDynArray<uint32_t> decal; 
+   // (the one where the player is, last: on top)
+   for (int pass = 0; pass < 2; ++pass)
+      for (int d = 0; d < decals; ++d)
+      {
+         const BOOL isHere = d == here; 
+         if (pass == 0 ? isHere : !isHere)
+            continue; 
+         if (!isHere && !(visited && (visited[d>>5] & (1 << (d & 31)))) && gImEverywhere == 0)
+            continue; 
+         sprintf(buf,"%s/p%03dr%03d",missdata->path,page,d); 
+         IImageSource* img = FetchUIImage(buf); 
+         if (!img)
+            continue; 
+         grs_bitmap* bm = (grs_bitmap*)img->Lock(); 
+         // its colours as DrawDecal has them
+         uchar munged[256*3]; 
+         const uchar* pal = bm->type == BMT_FLAT8 ? palmgr_get_pal(bm->align) : NULL; 
+         if (pal)
+            for (int i = 0; i < 256; ++i)
+               mungeColor(&munged[i*3],(uchar*)&pal[i*3],isHere || gImEverywhere == AMAP_IM_EVERYWHERE); 
+         decal.SetSize(bm->w*bm->h); 
+         if (DarkBitmapRGBA(bm,pal ? munged : NULL,&decal[0]))
+         {
+            const int x0 = rects[d].ul.x, y0 = rects[d].ul.y; 
+            for (int y = 0; y < bm->h; ++y)
+               for (int x = 0; x < bm->w; ++x)
+               {
+                  const int tx = x0 + x, ty = y0 + y; 
+                  const uint32_t c = decal[y*bm->w+x]; 
+                  if (tx < 0 || ty < 0 || tx >= w || ty >= h || (c >> 24) == 0)
+                     continue; 
+                  pixels[ty*w+tx] = c; 
+               }
+         }
+         img->Unlock(); 
+         SafeRelease(img); 
+      }
+   *outW = w; 
+   *outH = h; 
+   *outPixels = &pixels[0]; 
+   return TRUE; 
+}

@@ -713,6 +713,12 @@ sLoopInstantiator* DescribeMissionLoopMode()
    return &switch_me; 
 }
 
+// (the Remastered's loadout page: its "Briefing" button)
+BOOL MissionLoopHasBriefing()
+{
+   return !(gMissLoop.flags & kSkipBriefing); 
+}
+
 void UnwindToMissionLoop()
 {
    AutoAppIPtr(Loop); 

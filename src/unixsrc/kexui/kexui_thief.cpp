@@ -510,6 +510,11 @@ void register_named(Rml::DataModelConstructor &c)
    c.RegisterArray<std::vector<sNamed>>();
 }
 
+// ---- the map's pages (thief_map; the picture: kexui_movie.cpp) ---------------
+
+int g_mapPage = 0, g_mapMax = 0;
+Rml::DataModelHandle g_mapModel;
+
 void placeholder_models(Rml::Context *ctx)
 {
    load_achievements();
@@ -563,9 +568,10 @@ void placeholder_models(Rml::Context *ctx)
    }
    VaultRegister();
    if (Rml::DataModelConstructor c = ctx->CreateDataModel("thief_map")) {
-      c.Bind("current_page", &g_zero);
-      c.Bind("max_page", &g_zero);
+      c.Bind("current_page", &g_mapPage);
+      c.Bind("max_page", &g_mapMax);
       c.BindFunc("page_offset", [](Rml::Variant &v) { v = 1; });
+      g_mapModel = c.GetModelHandle();
    }
    Register("kex", "ach_select", ach_select);
    Register("thief", "select_campaign", select_campaign);
@@ -694,11 +700,112 @@ void ThiefSetGoals(const char *title, int difficulty, int complete, int count, c
       g_goalsModel.DirtyAllVariables();
 }
 
+// ---- the loading screen and the shop ----------------------------------------
+
+struct sShopItem
+{
+   int objid = 0, container = 0, count = 0, price = 0;
+   Rml::String name, desc;
+};
+float g_loadCurrent = 0, g_loadMax = 1;
+bool g_loadWaiting = false, g_loadSavegame = false, g_skipLoadout = false, g_skipBriefing = false;
+Rml::DataModelHandle g_loadingModel, g_loadoutModel;
+int g_cash = 0;
+std::vector<sShopItem> g_store, g_cart, g_starting;
+sShopItem g_shopSel;
+
+void loading_models(Rml::Context *ctx)
+{
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("thief_loading")) {
+      c.Bind("show_difficulty", &g_loadWaiting);
+      c.Bind("savegame", &g_loadSavegame);
+      c.Bind("skip_loadout", &g_skipLoadout);
+      c.Bind("skip_briefing", &g_skipBriefing);
+      c.Bind("current", &g_loadCurrent);
+      c.Bind("max", &g_loadMax);
+      g_loadingModel = c.GetModelHandle();
+   }
+   if (Rml::DataModelConstructor c = ctx->CreateDataModel("thief_loadout")) {
+      if (auto s = c.RegisterStruct<sShopItem>()) {
+         s.RegisterMember("objid", &sShopItem::objid);
+         s.RegisterMember("container", &sShopItem::container);
+         s.RegisterMember("count", &sShopItem::count);
+         s.RegisterMember("price", &sShopItem::price);
+         s.RegisterMember("name", &sShopItem::name);
+         s.RegisterMember("desc", &sShopItem::desc);
+      }
+      c.RegisterArray<std::vector<sShopItem>>();
+      c.Bind("cash", &g_cash);
+      c.Bind("storefront", &g_store);
+      c.Bind("cart", &g_cart);
+      c.Bind("starting", &g_starting);
+      c.Bind("currently_selected_slot", &g_shopSel);
+      g_loadoutModel = c.GetModelHandle();
+   }
+}
+
+void ThiefSetLoading(int waiting, int savegame, int skipLoadout, int skipBriefing)
+{
+   g_loadWaiting = waiting != 0;
+   g_loadSavegame = savegame != 0;
+   g_skipLoadout = skipLoadout != 0;
+   g_skipBriefing = skipBriefing != 0;
+   if (g_loadingModel)
+      g_loadingModel.DirtyAllVariables();
+}
+
+void ThiefSetMapPages(int current, int count)
+{
+   g_mapPage = current;
+   g_mapMax = count > 0 ? count - 1 : 0;
+   if (g_mapModel)
+      g_mapModel.DirtyAllVariables();
+}
+
+void ThiefSetLoadProgress(float current, float max)
+{
+   g_loadCurrent = current;
+   g_loadMax = max > 0 ? max : 1;
+   if (g_loadingModel)
+      g_loadingModel.DirtyVariable("current"), g_loadingModel.DirtyVariable("max");
+}
+
+void ThiefSetLoadout(int cash, int count, const ShopItem *items)
+{
+   g_cash = cash;
+   g_store.clear();
+   g_cart.clear();
+   g_starting.clear();
+   for (int i = 0; i < count; ++i) {
+      sShopItem it;
+      it.objid = items[i].objid;
+      it.container = items[i].region;
+      it.count = items[i].count;
+      it.price = items[i].price;
+      it.name = items[i].name ? items[i].name : "";
+      (it.container == 2 ? g_store : it.container == 1 ? g_cart : g_starting).push_back(it);
+   }
+   if (g_loadoutModel)
+      g_loadoutModel.DirtyAllVariables();
+}
+
+void ThiefSetShopSelection(int objid, const char *name, const char *description)
+{
+   g_shopSel = sShopItem();
+   g_shopSel.objid = objid;
+   g_shopSel.container = 3;
+   g_shopSel.name = name ? name : "";
+   g_shopSel.desc = description ? description : "";
+   if (g_loadoutModel)
+      g_loadoutModel.DirtyAllVariables();
+}
+
 void ThiefModelsInit()
 {
    Rml::Context *ctx = Context();
    if (!ctx)
       return;
+   loading_models(ctx);
    if (Rml::DataModelConstructor c = ctx->CreateDataModel("thief_missel")) {
       if (auto s = c.RegisterStruct<sMission>()) {
          s.RegisterMember("mission", &sMission::mission);

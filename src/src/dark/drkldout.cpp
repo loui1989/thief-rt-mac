@@ -39,6 +39,17 @@
 #include <command.h>
 
 // Include these last
+#ifdef DARK_KEXUI
+#include <drkkexui.h>
+#include <drkitempic.h>
+#include "../../unixsrc/kexui/kexui.h"
+extern "C" {
+#include <lauxlib.h>
+#include <lua.h>
+}
+#include <string>
+#include <vector>
+#endif
 #include <dbmem.h>
 
 static IBoolProperty* gpStoreProp = NULL; 
@@ -171,6 +182,21 @@ protected:
    void OnItemButton(ushort action, int region, int slot); 
 
    void OnFrame(); 
+
+#ifdef DARK_KEXUI
+   // The Remastered's loadout pages (pre_goals.rml, pre_shop.rml) in front
+   BOOL mKex; 
+   void KexSend(); 
+   static int lua_build(lua_State* L); 
+   static int lua_destroy(lua_State* L); 
+   static int lua_move(lua_State* L); 
+   static int lua_select(lua_State* L); 
+   static int lua_clear(lua_State* L); 
+   static int lua_add_cash(lua_State* L); 
+   static int lua_play(lua_State* L); 
+   static int lua_briefing(lua_State* L); 
+   static int paint_item(int objid, int w, int h, int angle, int turning, uint32_t* rgba); 
+#endif
 
    // types 
    typedef cDynArray<ObjID> cObjArray; 
@@ -773,8 +799,19 @@ void cLoadout::ClearCart()
 
 void cLoadout::OnFrame()
 {
+#ifdef DARK_KEXUI
+   if (mKex)
+   {
+      DarkKexUIPanelFrame("pre_goals.rml"); 
+      return; 
+   }
+#endif
    DrawSelection(); 
 }
+
+#ifdef DARK_KEXUI
+static cLoadout* gpKexLoadout = NULL; 
+#endif
 
 void cLoadout::OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
 {
@@ -785,15 +822,54 @@ void cLoadout::OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
          break; 
       case kMsgEnterMode:  // Only enter, NOT resume
          BuildContainers(); 
+#ifdef DARK_KEXUI
+         mKex = FALSE; 
+         if (DarkKexUIOn())
+         {
+            static BOOL registered = FALSE; 
+            if (!registered)
+            {
+               registered = TRUE; 
+               kexui::Register("thief","loadout_build_containers",lua_build); 
+               kexui::Register("thief","loadout_destroy_containers",lua_destroy); 
+               kexui::Register("thief","loadout_move_merchandise",lua_move); 
+               kexui::Register("thief","loadout_select_merchandise",lua_select); 
+               kexui::Register("thief","loadout_clear_cart",lua_clear); 
+               kexui::Register("thief","loadout_add_cash",lua_add_cash); 
+               kexui::Register("thief","loadout_play",lua_play); 
+               kexui::Register("thief","loadout_briefing",lua_briefing); 
+               kexui::SetItemPainter(paint_item); 
+            }
+            gpKexLoadout = this; 
+            KexSend(); 
+            kexui::ThiefSetShopSelection(0,"",""); 
+            kexui::ThiefSetLoading(0,0,0,!MissionLoopHasBriefing()); 
+            DarkKexUIRefreshGoals(); 
+            mKex = DarkKexUIPanelEnter("pre_goals.rml"); 
+         }
+#endif
          break; 
       case kMsgExitMode:  // Only exit, NOT suspend
          DestroyContainers(); 
+#ifdef DARK_KEXUI
+         if (mKex)
+         {
+            DarkKexUIPanelExit(); 
+            mKex = FALSE; 
+         }
+         if (gpKexLoadout == this)
+            gpKexLoadout = NULL; 
+#endif
          break; 
 
       case kMsgSuspendMode:
       {
          AutoAppIPtr(QuestData); 
          pQuestData->Set(MONEY_QVAR,mCash); 
+#ifdef DARK_KEXUI
+         if (mKex)
+            DarkKexUIPanelSuspend(); 
+#endif
       }
       break;
 
@@ -941,9 +1017,137 @@ static sDarkPanelDesc panel_desc =
    kMetaSndPanelLoadout,
 }; 
 
+#ifdef DARK_KEXUI
+//------------------------------------------------------------
+// The Remastered's loadout pages: their data (thief_loadout) and buttons
+//
+
+void cLoadout::KexSend()
+{
+   AutoAppIPtr(GameStrings); 
+   std::vector<std::string> names; 
+   std::vector<kexui::ShopItem> items; 
+   static const int order[] = { kStoreRegion, kCartRegion, kInvRegion }; 
+   for (int r : order)
+   {
+      sContainIter* iter = mpContainSys->IterStart(mContainers[r]); 
+      for (; !iter->finished; mpContainSys->IterNext(iter))
+      {
+         ObjID obj = iter->containee; 
+         kexui::ShopItem it = { obj, r, 0, 0, NULL }; 
+         mpStackCount->Get(obj,&it.count); 
+         if (r != kInvRegion)
+            gpPriceProp->Get(obj,&it.price); 
+         cStr name = pGameStrings->FetchObjString(obj,GAME_NAME_TABLE); 
+         names.push_back((const char*)name); 
+         items.push_back(it); 
+      }
+      mpContainSys->IterEnd(iter); 
+   }
+   for (size_t i = 0; i < items.size(); ++i)
+      items[i].name = names[i].c_str(); 
+   kexui::ThiefSetLoadout(mCash,(int)items.size(),items.data()); 
+}
+
+int cLoadout::lua_build(lua_State*) 
+{
+   if (gpKexLoadout)
+      gpKexLoadout->KexSend(); 
+   return 0; 
+}
+
+int cLoadout::lua_destroy(lua_State*) { return 0; }   // (on leaving the mode)
+
+int cLoadout::lua_move(lua_State* L)
+{
+   cLoadout* us = gpKexLoadout; 
+   const ObjID obj = (ObjID)luaL_optinteger(L,1,0); 
+   const int dir = (int)luaL_optinteger(L,2,1); 
+   BOOL ok = FALSE; 
+   if (us && obj != OBJ_NULL)
+   {
+      // (only what's in the store to buy, in the cart to sell back)
+      const ObjID from = us->mContainers[dir > 0 ? kStoreRegion : kCartRegion]; 
+      if (us->mpContainSys->Contains(from,obj))
+         ok = us->MoveMerchandise(obj,dir); 
+      us->KexSend(); 
+   }
+   lua_pushboolean(L,ok); 
+   return 1; 
+}
+
+int cLoadout::lua_select(lua_State* L)
+{
+   const ObjID obj = (ObjID)luaL_optinteger(L,1,0); 
+   if (obj == OBJ_NULL)
+   {
+      kexui::ThiefSetShopSelection(0,"",""); 
+      return 0; 
+   }
+   AutoAppIPtr(GameStrings); 
+   cStr name = pGameStrings->FetchObjString(obj,GAME_NAME_TABLE); 
+   cStr desc = pGameStrings->FetchObjString(obj,DESCRIPTION_TABLE); 
+   kexui::ThiefSetShopSelection(obj,name,desc); 
+   return 0; 
+}
+
+int cLoadout::lua_clear(lua_State*)
+{
+   cLoadout* us = gpKexLoadout; 
+   if (us)
+   {
+      us->ClearCart(); 
+      us->ComputeContainers(); 
+      us->KexSend(); 
+   }
+   return 0; 
+}
+
+int cLoadout::lua_add_cash(lua_State* L)
+{
+   cLoadout* us = gpKexLoadout; 
+   if (us)
+   {
+      us->mCash += (int)luaL_optinteger(L,1,0); 
+      us->KexSend(); 
+   }
+   return 0; 
+}
+
+int cLoadout::lua_play(lua_State*)
+{
+   cLoadout* us = gpKexLoadout; 
+   if (us)
+      us->mpPanelMode->Exit(); 
+   return 0; 
+}
+
+int cLoadout::lua_briefing(lua_State*)
+{
+   if (gpKexLoadout && MissionLoopHasBriefing())
+      PushBriefingMovieMode(GetNextMission()); 
+   return 0; 
+}
+
+// An item as the classic shop drew it (the inventory renderer, into a
+// canvas of its own), for the page's <shop_model>: RGBA, alpha premultiplied,
+// nothing where the canvas was left as it was.
+static BOOL gpLoadout_active() { return gpKexLoadout != NULL; }
+
+int cLoadout::paint_item(int objid, int w, int h, int angle, int turning, uint32_t* rgba)
+{
+   if (!gpLoadout_active() || objid == OBJ_NULL)
+      return 0; 
+   return DarkItemPicture((ObjID)objid,w,h,angle,turning,rgba); 
+}
+#endif
+
 cLoadout::cLoadout()
    : cDarkPanel(&panel_desc), mpContainSys(AppGetObj(IContainSys)), mpSelState(NULL)
 {
+#ifdef DARK_KEXUI
+   mKex = FALSE; 
+#endif
    mpStackCount = mpContainSys->StackCountProp(); 
 }
 

@@ -117,4 +117,28 @@ int ThiefSelectedSlot();
 void ThiefSetGoals(const char *title, int difficulty, int complete, int count, const char *const *descs,
                    const char *const *fictions, const int *states);
 
+// The loading screen (thief_loading): waiting for "Continue" (the difficulty
+// still to choose), a saved game's, the mission without a shop or briefing.
+void ThiefSetLoading(int waiting, int savegame, int skipLoadout, int skipBriefing);
+void ThiefSetLoadProgress(float current, float max);   // ("Loading: 42%")
+
+// The shop (thief_loadout): the player's own things (region 0), the cart (1),
+// the store (2); the one chosen (currently_selected_slot).
+struct ShopItem
+{
+   int objid, region, count, price;
+   const char *name;
+};
+void ThiefSetLoadout(int cash, int count, const ShopItem *items);
+void ThiefSetShopSelection(int objid, const char *name, const char *description);
+// The map (thief_map, <thief_map>): which page of how many (from 0), and
+// its picture (RGBA, not premultiplied; copied)
+void ThiefSetMapPages(int current, int count);
+void ThiefSetMapPicture(const uint32_t *rgba, int w, int h);
+
+// An item's picture (<shop_model objid=...>): drawn by the game into rgba
+// (w x h, RGBA premultiplied, alpha 0 where nothing is), turned by angle
+// (0..65535); turning: the one chosen, turning about (sized to keep its size).
+void SetItemPainter(int (*paint)(int objid, int w, int h, int angle, int turning, uint32_t *rgba));
+
 } // namespace kexui

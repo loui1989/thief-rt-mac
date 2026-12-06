@@ -64,6 +64,7 @@
 #include <gameinfo.h>
 #include <drksave.h>
 #include <missiondiag.h>
+#include <drkkexui.h>
 #include <dataguard.h>
 #include <gameapp.h>
 
@@ -819,6 +820,8 @@ const sLoopInstantiator* DescribeObjectivesMode(void)
 
 class cLoading;
 static cLoading* gpLoading = NULL; 
+// the loading screen showing the Remastered's page (DarkKexUIPanelEnter)
+static cLoading* gpKexLoading = NULL;
 
 class cLoading : public cObjectivesBase
 {
@@ -833,7 +836,8 @@ public:
         mFileTotal(1),
         mFileCur(0),
         mDialRate(kFineDialRate),
-        mStateLocked(FALSE)
+        mStateLocked(FALSE),
+        mKex(FALSE)
    {
       for (int i = 0; i < kNumDials; ++i)
          for (int j = 0; j < kNumDialImages; ++j)
@@ -919,6 +923,8 @@ public:
    void SetState(int state)
    {
       mState = state; 
+      if (mKex)
+         KexState();
 
       static const char* button_names[] = { "continue", "loading", "loading", "continue", "continue" }; 
       // change the button 
@@ -987,6 +993,8 @@ public:
          if (now - s_lastPump >= std::chrono::milliseconds(33))
          {
             s_lastPump = now;
+            if (mKex)
+               DarkKexUILoadProgress(mFileTotal ? (double)mFileCur/(double)mFileTotal : 0.0);
             pGameShell->PumpEvents(kPumpAll);
             // and the dials (drawn above) shown: the screen's updates
             // otherwise waited for the end of the load (PlatformLoadProgress)
@@ -1081,6 +1089,7 @@ protected:
    uint64_t mFileTotal;
    uint64_t mFileCur;
    int mDialRate;
+   BOOL mKex;           // the Remastered's page in front
    BOOL mStateLocked; //sigh.  If TRUE, kGoOn cannot use NextState. 
                       //set false on every frame.  Prevents kGoOn button
                       //from changing state while frame locked.
@@ -1312,6 +1321,37 @@ protected:
       }
    }
 
+   // The Remastered's loading page (loading.rml) in front: what it shows,
+   // and its buttons -- "Continue" (go on), the difficulty
+   virtual BOOL IsSaveGame() { return FALSE; }
+
+   void KexState()
+   {
+      DarkKexUILoading(mState == kWaitForLoad || mState == kWaitForQuit, IsSaveGame(), kex_go_on,
+                       kex_cycle_difficulty);
+   }
+
+   static void kex_go_on()
+   {
+      cLoading* us = gpKexLoading;
+      if (us && !us->mStateLocked &&
+          (us->mState == kWaitForLoad || us->mState == kWaitForQuit))
+         us->NextState();
+   }
+
+   static void kex_cycle_difficulty()
+   {
+      cLoading* us = gpKexLoading;
+      if (!us || us->mState >= kLoad || us->IsSaveGame())
+         return;
+      AutoAppIPtr(QuestData);
+      int diff = pQuestData->Get(DIFF_QVAR) + 1;
+      if (diff >= kNumDiffLevels)
+         diff = 0;
+      pQuestData->Set(DIFF_QVAR,diff);
+      us->RedrawDisplay();
+   }
+
    void OnLoopMsg(eLoopMessage msg, tLoopMessageData data)
    {
       switch(msg)
@@ -1323,13 +1363,32 @@ protected:
 
             if (mpMissionFile)
                ReadMission();
+            mKex = DarkKexUIPanelEnter("loading.rml");
+            if (mKex)
+            {
+               gpKexLoading = this;
+               KexState();
+               DarkKexUIRefreshGoals();
+            }
          }
          break; 
+
+         case kMsgSuspendMode:
+            if (mKex)
+               DarkKexUIPanelSuspend();
+            break;
+
+         case kMsgResumeMode:
+            if (mKex)
+               gpKexLoading = this;
+            break;
 
          case kMsgNormalFrame:
          case kMsgPauseFrame:
          {
             mStateLocked = FALSE;
+            if (mKex)
+               DarkKexUIPanelFrame("loading.rml");
             // Deterministic regression path for the real mission-loop loader.
             // Unlike quickstart this retains database progress wrapping,
             // mission preparation, and the transition into gameplay.
@@ -1344,6 +1403,8 @@ protected:
                   ScrnForceUpdate(); 
                   // Load the mission, then go to next state
                   mFileCur = 1; // reset dial state 
+                  if (mKex)
+                     DarkKexUILoadProgress(0.0);
                   mFileTotal = 1; // no dividing by zero 
 
                   // Set up the file factory 
@@ -1382,6 +1443,13 @@ protected:
          case kMsgExitMode:
          {
             SafeRelease(mpMissionFile); 
+            if (mKex)
+            {
+               DarkKexUIPanelExit();
+               mKex = FALSE;
+               if (gpKexLoading == this)
+                  gpKexLoading = NULL;
+            }
          }
          break;
       }
@@ -1449,6 +1517,7 @@ const sLoopInstantiator* DescribeLoadingMode(void)
 
 class cLoadingSaveGame: public cLoading
 {
+   BOOL IsSaveGame() { return TRUE; }
 
    void DoFileLoad(ITagFile* file)
    {

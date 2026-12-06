@@ -596,7 +596,8 @@ if(DARK_BUILD_ENGINE)
     # (ours, not in the Visual Studio project: NewDark's DML patches)
     list(APPEND dark_application_sources
       "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkdml.cpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkkexui.cpp")
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkkexui.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkitempic.cpp")
 
     # These generated scanners deliberately use the same private helper
     # names. Match the Visual Studio source-level definition for both apps.

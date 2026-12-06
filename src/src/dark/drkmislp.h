@@ -21,6 +21,7 @@ EXTERN struct sLoopInstantiator* DescribeMissionLoopMode(void);
 // Unwind to the mission loop mode 
 //
 EXTERN void UnwindToMissionLoop(void); 
+EXTERN BOOL MissionLoopHasBriefing(void); 
 
 //
 // Reset the mission loop to an appropriate start state
