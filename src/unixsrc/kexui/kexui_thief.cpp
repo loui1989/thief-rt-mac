@@ -910,6 +910,9 @@ void ThiefModelsInit()
                        std::string text = v.Get<Rml::String>();
                        if (v.GetType() == Rml::Variant::BOOL)
                           text = v.Get<bool>() ? "1" : "0";
+                       if (getenv("KEXUI_TRACE"))
+                          fprintf(stderr, "Remastered menus: option %s set to '%s' (was '%s')\n", name.c_str(),
+                                  text.c_str(), g_options[name].c_str());
                        g_options[name] = text;
                        if (name == "g_language")
                           SetLanguage(text.c_str());
