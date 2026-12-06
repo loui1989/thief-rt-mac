@@ -654,7 +654,7 @@ static const sModernPasses *modern_passes_for(int n)
    if (n < 0 || n >= LGD3D_MAX_TEXTURES)
       return NULL;
    bm = g_ModernBitmaps[n];
-   if (!bm)
+   if (!bm || getenv("DARK_NO_MATERIAL_PASSES"))
       return NULL;
    if (modern_pass_checked[n] == bm)
       return modern_pass_of[n];

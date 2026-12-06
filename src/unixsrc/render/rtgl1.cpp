@@ -8913,7 +8913,10 @@ void RenderRTDrawWorld(int primitive, const sRenderBackendVertex *v, const float
    // layers of its picture: The Tarnished Mirror's BigFlow, a river's surface
    // as a flat picture): lying flat, the path tracer's water -- reflecting,
    // refracting -- as the world's water is (render.c: g_RenderRTMaterialFlow).
-   if (g_RenderRTMaterialFlow && !sprite && !g_RenderRTShadowOnly && g_cfg.water == 1 && count >= 3) {
+   // (a picture object's only -- model type 6: a torch's flame has moving
+   // layers too, and its model's flat tops were taken for water)
+   if (g_RenderRTMaterialFlow && !sprite && !g_RenderRTShadowOnly && g_cfg.water == 1 && count >= 3 &&
+       g_currentObject && RenderRTGameObjectModelType(g_currentObject) == 6) {
       const float *a = prim.verts[0].position, *b = prim.verts[1].position, *c = prim.verts[2].position;
       const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
       const float n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};

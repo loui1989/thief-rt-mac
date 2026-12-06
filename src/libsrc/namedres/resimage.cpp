@@ -117,6 +117,15 @@ static void PassTexturePath(const char* imagePath, const char* given, char* out,
 		*c = *c == '\\' ? '/' : (char)tolower((unsigned char)*c);
 	char joined[400];
 	const char* slash = strrchr(imagePath, '/');
+	// (a path from the resource root -- "obj/txt16/nd-compass2_s" -- as it
+	// is; one starting "." from the material's folder; else beside it)
+	static const char* roots[] = { "fam/", "obj/", "mesh/", "bitmap/", "materials/", "intrface/", "book/", "books/", "env/" };
+	bool fromRoot = false;
+	for (const char* r : roots)
+		if (!strncmp(raw, r, strlen(r)))
+			fromRoot = true;
+	if (fromRoot)
+		slash = nullptr;
 	if (raw[0] == '/' || !slash)
 		snprintf(joined, sizeof(joined), "%s", raw[0] == '/' ? raw + 1 : raw);
 	else
