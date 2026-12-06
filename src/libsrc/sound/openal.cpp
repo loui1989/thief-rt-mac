@@ -28,7 +28,9 @@ namespace
 {
 float MillibelsToGain(int32 millibels)
 {
-   if (millibels <= kSndMinVolume)
+   // (a test run -- testdriver.h's, the Mac's test agent -- silent)
+   static const bool s_testMute = getenv("THIEF_TEST_SCRIPT") && !getenv("THIEF_TEST_SOUND");
+   if (s_testMute || millibels <= kSndMinVolume)
       return 0.0f;
    return std::pow(10.0f, static_cast<float>(millibels) / 2000.0f);
 }
