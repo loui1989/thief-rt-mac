@@ -311,8 +311,115 @@ std::string escape_rml(const std::string &in)
    return out;
 }
 
+// ---- their options pages, as far as this port goes ---------------------------
+
+// the element starting at the first `start` after `from`, to its closing tag (and the line's end)
+bool cut_element(std::string &s, const std::string &start, const std::string &tag)
+{
+   const size_t a = s.find(start);
+   if (a == std::string::npos)
+      return false;
+   const std::string close = "</" + tag + ">";
+   size_t b = s.find(close, a);
+   if (b == std::string::npos)
+      return false;
+   b += close.size();
+   size_t lineStart = s.rfind('\n', a);
+   lineStart = lineStart == std::string::npos ? a : lineStart;
+   s.erase(lineStart, b - lineStart);
+   return true;
+}
+
+// a setting's line (<label for="id"> ... </label>)
+void cut_label(std::string &s, const char *id)
+{
+   const std::string key = std::string("for=\"") + id + "\"";
+   const size_t at = s.find(key);
+   if (at == std::string::npos)
+      return;
+   const size_t label = s.rfind("<label", at);
+   if (label == std::string::npos)
+      return;
+   const size_t end = s.find("</label>", at);
+   if (end == std::string::npos)
+      return;
+   size_t lineStart = s.rfind('\n', label);
+   lineStart = lineStart == std::string::npos ? label : lineStart;
+   s.erase(lineStart, end + 8 - lineStart);
+}
+
+std::string carousel(const char *id, const char *label, std::initializer_list<std::pair<const char *, const char *>> opts)
+{
+   std::string out = std::string("        <label for=\"") + id + "\">\n            <kex_label>" + label +
+                     "</kex_label>\n            <kex_carousel data-value=\"" + id + "\" id=\"" + id + "\">\n";
+   for (const auto &o : opts)
+      out += std::string("                <option value=\"") + o.first + "\">" + o.second + "</option>\n";
+   return out + "            </kex_carousel>\n        </label>\n";
+}
+
+// Their options pages, without the settings the port has no use for (the
+// KEX engine's own sound, its anti-aliasing and the like -- the renderer's
+// are on the Thief RT page; voice languages, subtitles and a reticle it
+// hasn't got; game pads), and with the classic engine's own (fog, weather,
+// sky detail) and the port's (full screen or a window, the renderer)
+bool options_page(const std::string &rel, std::string &out)
+{
+   if (rel == "menu/options_game.rml") {
+      out = read_all(g_root + "/" + rel);
+      for (const char *id : {"snd_voice_language", "bob_factor", "reticule_enabled"})
+         cut_label(out, id);
+      return true;
+   }
+   if (rel == "menu/options_controls.rml") {
+      out = read_all(g_root + "/" + rel);
+      for (const char *id : {"mouse_sensitivity_y_scale", "joystick_sensitivity_x", "joystick_sensitivity_y",
+                             "joystick_smoothing", "joystick_invert_turn", "joystick_invert_look",
+                             "joystick_deadzone_left", "joystick_deadzone_right", "joystick_swapsticks", "g_vibration",
+                             "g_vibrationVolume", "joystick_gyro_enable", "joystick_gyro_turnstyle",
+                             "joystick_gyro_invertlook", "nx_joycon_gyro_mode"})
+         cut_label(out, id);
+      cut_element(out, "<options_header class=\"hide_nooumm\"", "options_header");
+      cut_element(out, "<options_link class=\"hide_nooumm\"", "options_link");
+      cut_element(out, "<options_header class=\"pad_nomouse\"", "options_header");
+      cut_element(out, "<options_link onclick=\"kex.push_menu('options_padbinds.rml')\"", "options_link");
+      return true;
+   }
+   if (rel == "menu/options_video.rml") {
+      out = read_all(g_root + "/" + rel);
+      for (const char *id : {"antialiasing", "postprocess", "ambient_occlusion"})
+         cut_label(out, id);
+      // (fog, weather and sky detail: theirs, left out -- the classic engine has them)
+      const size_t open = out.find("<!--");
+      const size_t close = out.find("-->");
+      if (open != std::string::npos && close != std::string::npos && close > open) {
+         out.erase(close, 3);
+         out.erase(open, 4);
+      }
+      const std::string mode = carousel("window_mode", "Display", {{"1", "Full screen"}, {"0", "In a window"}}) +
+                               carousel("renderer", "Renderer (from the next start)",
+                                        {{"rt", "Path tracer"}, {"gl", "OpenGL"}});
+      const size_t link = out.find("<options_link class=\"hide_console\"");
+      if (link != std::string::npos) {
+         size_t end = out.find("</options_link>", link);
+         if (end != std::string::npos)
+            out.replace(link, end + 15 - link, mode);
+      }
+      return true;
+   }
+   if (rel == "menu/options_audio.rml") {
+      out = read_all(g_root + "/" + rel);
+      for (const char *id : {"snd_driver", "snd_speaker_mode", "snd_kex_hrtf", "rml_reverb", "snd_kex_reverbcrossfade",
+                             "enable_subtitles", "enable_nonverbal", "enable_sub_bark", "enable_sub_info", "cc_enable"})
+         cut_label(out, id);
+      return true;
+   }
+   return false;
+}
+
 bool virtual_file(const std::string &rel, std::string &out)
 {
+   if (options_page(rel, out))
+      return true;
    if (rel == "menu/tpl_options.rml") {
       // their options tabs, and one more at the right: the renderer's own
       out = read_all(g_root + "/" + rel);
@@ -324,6 +431,17 @@ bool virtual_file(const std::string &rel, std::string &out)
             const std::string tab = "\n                <options_tbutton class=\"thiefrt\" "
                                     "onclick=\"options.menu('options_thiefrt.rml')\">Thief RT</options_tbutton>";
             out.insert(end + strlen("</options_tbutton>"), tab);
+         }
+      }
+      // (their "Reset Bind" and "Clear Bind": the focused control's)
+      for (const char *which : {"$bind:resetBind", "$bind:clearBind"}) {
+         const size_t label = out.find(which);
+         const size_t click = label == std::string::npos ? label : out.rfind("onclick=\"", label);
+         if (click != std::string::npos) {
+            const size_t end = out.find('"', click + 9);
+            out.replace(click, end + 1 - click,
+                        std::string("onclick=\"shock2.") +
+                           (strstr(which, "reset") ? "binds_reset_focused()" : "binds_clear_focused()") + "\"");
          }
       }
       const size_t head = out.find("</head>");
@@ -937,6 +1055,8 @@ bool PushMenu(const char *rml)
 {
    if (!g_ready)
       return false;
+   if (rml && strstr(rml, "options_"))
+      ThiefOptionsRefresh();   // (the settings as they are now)
    Rml::ElementDocument *doc = load(rml);
    if (!doc)
       return false;
@@ -949,6 +1069,8 @@ bool SwapMenu(const char *rml)
 {
    if (!g_ready)
       return false;
+   if (rml && strstr(rml, "options_"))
+      ThiefOptionsRefresh();   // (the settings as they are now)
    // (the top menu, and any dialogs over it, replaced)
    while (!g_pages.empty() && g_pages.back().dialog) {
       g_pages.back().doc->Close();

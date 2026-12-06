@@ -339,6 +339,7 @@ Rml::ElementInstancerGeneric<KexRange> g_range;
 void RegisterWidgets()
 {
    RegisterMovieElement();
+   RegisterBindElement();
    Rml::Factory::RegisterElementInstancer("kex_checkbox", &g_checkbox);
    Rml::Factory::RegisterElementInstancer("kex_carousel", &g_carousel);
    Rml::Factory::RegisterElementInstancer("kex_select", &g_select);

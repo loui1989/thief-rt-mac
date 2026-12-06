@@ -32,6 +32,10 @@ void RequestReload();
 class SoftwareRenderer;
 SoftwareRenderer &Renderer();
 
+// <shock2_bind> (kexui_binds.cpp)
+void RegisterBindElement();
+void RegisterBindFunctions();
+
 // <kex_movie> (kexui_movie.cpp)
 void RegisterMovieElement();
 

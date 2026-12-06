@@ -273,6 +273,7 @@ void scene_fbo_end()
 
 // The Remastered menus' picture (DarkRenderSetUIFrame), shown instead of the
 // classic canvas while set.
+static void (*g_focusHook)(bool focused) = nullptr;
 static const void *g_uiFrame = nullptr;
 static int g_uiFrameW = 0, g_uiFrameH = 0;
 static bool (*g_uiEventHook)(const void *) = nullptr;
@@ -2573,9 +2574,11 @@ bool DarkRenderPumpEvents(void)
             g_resizePending = true;
          } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
             g_focused = true; update_relative_mouse();
+            if (g_focusHook) g_focusHook(true);
             fprintf(stderr, "SDL: window focus gained (%.1f s)\n", SDL_GetTicks() / 1000.0);
          } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
             g_focused = false; update_relative_mouse();
+            if (g_focusHook) g_focusHook(false);
             fprintf(stderr, "SDL: window focus lost (%.1f s)\n", SDL_GetTicks() / 1000.0);
          }
       } else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
@@ -2696,8 +2699,10 @@ bool DarkRenderPumpMovieEvents(void)
             g_clientHeight = event.window.data2;
          } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
             g_focused = true;
+            if (g_focusHook) g_focusHook(true);
          } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
             g_focused = false;
+            if (g_focusHook) g_focusHook(false);
          }
       }
    }
@@ -3124,6 +3129,11 @@ void DarkRenderSetUIFrame(const void *rgba, int width, int height)
    g_uiFrame = rgba;
    g_uiFrameW = width;
    g_uiFrameH = height;
+}
+
+void DarkRenderSetFocusHook(void (*hook)(bool focused))
+{
+   g_focusHook = hook;
 }
 
 void DarkRenderSetTestPageQuery(const char *(*topPage)(void))

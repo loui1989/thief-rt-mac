@@ -22,6 +22,8 @@ void DarkRenderSetRelativeMouse(bool enabled);
 // place of the classic canvas while set (NULL: the canvas again), and a hook
 // that sees each SDL event first (true: taken).
 void DarkRenderSetUIFrame(const void *rgba, int width, int height);
+// the window's focus, gained or lost (the Remastered menus' "mute when not in focus")
+void DarkRenderSetFocusHook(void (*hook)(bool focused));
 // (a test run: the menus' page shown, for its log -- testdriver.h)
 void DarkRenderSetTestPageQuery(const char *(*topPage)(void));
 void DarkRenderSetUIEventHook(bool (*hook)(const void *sdlEvent));

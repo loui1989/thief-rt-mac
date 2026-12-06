@@ -15,8 +15,9 @@
 #include <vector>
 
 #ifdef __APPLE__
-#include <objc/message.h>
-#include <objc/runtime.h>
+// (the Objective-C runtime by hand: its headers' BOOL is not the engine's)
+extern "C" void objc_msgSend(void);
+extern "C" void *sel_registerName(const char *name);
 #endif
 
 extern char **environ;
@@ -159,8 +160,8 @@ void shot(SDL_Window *w, const std::string &name)
    SDL_VERSION(&info.version);
    long number = 0;
    if (w && SDL_GetWindowWMInfo(w, &info) && info.subsystem == SDL_SYSWM_COCOA) {
-      id window = (id)info.info.cocoa.window;
-      number = ((long (*)(id, SEL))objc_msgSend)(window, sel_registerName("windowNumber"));
+      void *window = (void *)info.info.cocoa.window;
+      number = ((long (*)(void *, void *))objc_msgSend)(window, sel_registerName("windowNumber"));
    }
    if (number > 0)
       run({"/usr/sbin/screencapture", "-x", "-o", "-l" + std::to_string(number), path});

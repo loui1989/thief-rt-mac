@@ -101,6 +101,20 @@ typedef void (*VideoCopy)(void *context, const void *rgba, int width, int height
 void SetVideoDecoder(void *(*open)(const char *path, int looping),
                      int (*frame)(void *handle, int lastSerial, VideoCopy copy, void *context),
                      void (*close)(void *handle));
+// The Controls pages' keys (<shock2_bind command="...">): the game's input
+// binder behind them. keys: a command's keys as shown, one a line; start:
+// catch the next key or button for it (BindCaptureDone when it's caught or
+// given up); reset: its keys as they came; clear: none
+struct BindHooks
+{
+   const char *(*keys)(const char *command);
+   void (*start)(const char *command);
+   void (*reset)(const char *command);
+   void (*clear)(const char *command);
+};
+void SetBindHooks(const BindHooks &hooks);
+void BindCaptureDone();
+bool BindCapturing();   // (the next key is the binder's: the menus let it by)
 // The Vault's films: played by the game's own player (a full path)
 void SetMoviePlayer(void (*play)(const char *path));
 // The menus' music and sounds: how loud (0..1)

@@ -178,6 +178,17 @@ static tSimTime gSelTimeOut[kNumItemSels] =  { 0, 0 };
 static tSimTime gSelExpired[kNumItemSels] = { NO_EXPIRATION, NO_EXPIRATION };
 static tSimTime gSelLastTime[kNumItemSels] = { NO_EXPIRATION, NO_EXPIRATION };
 
+// (the Remastered menus' "Item Selection Timeout": ms, 0 never)
+EXTERN void DarkInvSetItemTimeout(int ms)
+{
+   gSelTimeOut[kCurrentItem] = ms > 0 ? (tSimTime)ms : 0;
+}
+
+EXTERN int DarkInvGetItemTimeout(void)
+{
+   return (int)gSelTimeOut[kCurrentItem];
+}
+
 static inline void set_expiration(int sel)
 {
    if (sel == kCurrentItem && pInventory->WieldingJunk())

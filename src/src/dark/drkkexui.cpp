@@ -52,7 +52,18 @@ extern "C" {
 #include <simtime.h>
 #include <tagfile.h>
 
+#pragma pack(push, 8)
+#include <SDL2/SDL_events.h>
+#pragma pack(pop)
 #include <appsfx.h>
+#include <contexts.h>
+#include <gamescrn.h>
+#include <init.h>
+#include <port.h>
+#include <render_backend.h>
+#include <scrnmode.h>
+#include <skyrend.h>
+#include <weather.h>
 #include <drkamap.h>
 #include <movie_backend.h>
 #include <panltool.h>
@@ -84,6 +95,8 @@ void DarkRenderOptionChange(int row, int dir);
 const char* DarkRenderOptionsTitle(void);
 void DarkRenderSetUIFrame(const void* rgba, int width, int height);
 void DarkRenderSetTestPageQuery(const char* (*topPage)(void));
+void DarkRenderSetFocusHook(void (*hook)(bool focused));
+bool DarkRenderSetFullscreen(bool enabled);
 void DarkRenderSetUIEventHook(bool (*hook)(const void* sdlEvent));
 void DarkRenderGetDrawableSize(int* width, int* height);
 void DarkRenderGetWindowSize(int* width, int* height);
@@ -498,6 +511,21 @@ int thief_map_refresh(lua_State*)
 //
 
 std::map<std::string, std::string> g_optionValues;
+bool g_muteOnFocusLost = true, g_windowFocused = true;
+bool g_binderReady = false;   // (the input binder's variables: once the game is up, options_ready)
+
+extern "C" float game_zoom_factor;   // (rendloop.c: 1 = 90 degrees across)
+EXTERN void DarkInvSetItemTimeout(int ms);
+EXTERN int DarkInvGetItemTimeout(void);
+
+void apply_master_volume();
+
+// the renderer for the next start (renderer.txt beside rt/, as run.sh reads it)
+std::string renderer_file()
+{
+   const char* rt = getenv("THIEF_RT_DIR");
+   return std::string(rt && *rt ? rt : "rt") + "/../renderer.txt";
+}
 float g_masterVolume = 1.0f, g_effectsVolume = 1.0f;
 
 const char* const kBinderOptions[] = {"climb_touch", "auto_search", "bow_zoom", "goal_notify", "auto_equip",
@@ -630,7 +658,7 @@ void set_mod(const char* mod, bool on)
 const char* option_get(const char* name)
 {
    static std::string text;
-   if (is_binder_option(name) && g_pInputBinder) {
+   if (is_binder_option(name) && g_pInputBinder && g_binderReady) {
       char cmd[96];
       snprintf(cmd, sizeof(cmd), "echo $%s", name);
       const char* v = g_pInputBinder->ProcessCmd(cmd);
@@ -657,12 +685,40 @@ const char* option_get(const char* name)
       config_get_float("movie_volume_factor", &f);
       return (text = num(f)).c_str();
    }
-   if (!strcmp(name, "inv_item_timeout") || !strcmp(name, "fogging") || !strcmp(name, "enhanced_sky") ||
-       !strcmp(name, "render_weather")) {
-      int v = !strcmp(name, "inv_item_timeout") ? 15000 : 1;
-      config_get_int(name, &v);
-      return (text = std::to_string(v)).c_str();
+   if (!strcmp(name, "inv_item_timeout"))
+      return (text = std::to_string(DarkInvGetItemTimeout())).c_str();
+   if (!strcmp(name, "fogging"))
+      return portal_fog_on ? "1" : "0";
+   if (!strcmp(name, "render_weather"))
+      return WeatherIsAllowed() ? "1" : "0";
+   if (!strcmp(name, "enhanced_sky"))
+      return SkyRendererTryEnhanced() ? "1" : "0";
+   if (!strcmp(name, "fov")) {
+      // game_zoom_factor 1 is 90 degrees across: zoom = 1 / tan(fov / 2)
+      const double z = game_zoom_factor > 0.01f ? game_zoom_factor : 1.0;
+      const double fov = 2.0 * std::atan(1.0 / z) * 180.0 / 3.14159265358979;
+      return (text = std::to_string(int(std::lround(fov / 5.0) * 5))).c_str();
    }
+   if (!strcmp(name, "window_mode")) {
+      const sScrnMode* mode = GetGameScreenMode();
+      return mode && (mode->flags & kScrnModeWindowed) ? "0" : "1";
+   }
+   if (!strcmp(name, "renderer")) {
+      std::string r;
+      if (FILE* f = fopen(renderer_file().c_str(), "r")) {
+         char buf[16] = "";
+         if (fgets(buf, sizeof(buf), f))
+            r = buf;
+         fclose(f);
+      }
+      if (r.empty()) {
+         const char* v = getenv("THIEF_RT");
+         return v && *v != '0' ? "rt" : "gl";
+      }
+      return r.compare(0, 2, "gl") == 0 ? "gl" : "rt";
+   }
+   if (!strcmp(name, "g_muteOnFocusLost"))
+      return g_muteOnFocusLost ? "1" : "0";
    auto it = g_optionValues.find(name);
    if (it != g_optionValues.end())
       return it->second.c_str();
@@ -685,10 +741,10 @@ const char* option_get(const char* name)
 void option_set(const char* name, const char* value)
 {
    // (the mods' switches live in cam_mod.ini, not here)
-   if (strcmp(name, "thiefee") && strcmp(name, "t1rsfx"))
+   if (strcmp(name, "thiefee") && strcmp(name, "t1rsfx") && strcmp(name, "window_mode") && strcmp(name, "renderer"))
       g_optionValues[name] = value;
    const float f = float(atof(value));
-   if (is_binder_option(name) && g_pInputBinder) {
+   if (is_binder_option(name) && g_pInputBinder && g_binderReady) {
       char cmd[128];
       snprintf(cmd, sizeof(cmd), "%s %s", name, value);
       g_pInputBinder->ProcessCmd(cmd);
@@ -700,15 +756,55 @@ void option_set(const char* name, const char* value)
       gamma_update();
    } else if (!strcmp(name, "snd_mastervolume") || !strcmp(name, "snd_volume")) {
       (!strcmp(name, "snd_mastervolume") ? g_masterVolume : g_effectsVolume) = std::clamp(f, 0.0f, 1.0f);
-      SFX_SetMasterVolume(to_millibels(g_masterVolume * g_effectsVolume));
-      kexui::SetAudioVolumes(0.8f * g_masterVolume, g_masterVolume * g_effectsVolume);
+      apply_master_volume();
    } else if (!strcmp(name, "snd_ambientvolume"))
       DarkSoundSetAmbientVolume(to_millibels(std::clamp(f, 0.0f, 1.0f)));
    else if (!strcmp(name, "snd_movievolume"))
       config_set_string("movie_volume_factor", num(std::clamp(f, 0.0f, 1.0f)).c_str());
-   else if (!strcmp(name, "inv_item_timeout") || !strcmp(name, "fogging") || !strcmp(name, "enhanced_sky") ||
-            !strcmp(name, "render_weather"))
+   else if (!strcmp(name, "inv_item_timeout")) {
+      DarkInvSetItemTimeout(atoi(value));
       config_set_string(name, std::to_string(atoi(value)).c_str());
+   } else if (!strcmp(name, "fogging")) {
+      portal_fog_on = atoi(value) != 0;
+      config_set_string(name, portal_fog_on ? "1" : "0");
+   } else if (!strcmp(name, "render_weather"))
+      WeatherSetAllowed(atoi(value) != 0);
+   else if (!strcmp(name, "enhanced_sky"))
+      SkyRendererSetEnhanced(atoi(value) != 0);
+   else if (!strcmp(name, "fov")) {
+      const double fov = std::clamp(atof(value), 40.0, 140.0);
+      game_zoom_factor = float(1.0 / std::tan(fov * 3.14159265358979 / 360.0));
+   } else if (!strcmp(name, "window_mode")) {
+      // full screen or a window: now, and the game's own setting kept
+      const bool full = atoi(value) != 0;
+      if (const sScrnMode* cur = GetGameScreenMode()) {
+         sScrnMode mode = *cur;
+         mode.flags &= ~(kScrnModeWindowed | kScrnModeFullScreen);
+         mode.flags |= (full ? kScrnModeFullScreen : kScrnModeWindowed) | kScrnMode2dDriver;
+         config_set_int("game_screen_fit", full ? 0 : 1);
+         RenderBackendSetFitToViewport(full ? 0 : 1);
+         SetGameScreenMode(&mode);
+         ScrnModeSetConfig(GetGameScreenMode(), "game_");
+         CoreEngineSaveVideoSettings();
+      }
+      DarkRenderSetFullscreen(full);
+   } else if (!strcmp(name, "renderer")) {
+      if (FILE* f = fopen(renderer_file().c_str(), "w")) {
+         fputs(!strcmp(value, "gl") ? "gl\n" : "rt\n", f);
+         fclose(f);
+      }
+   } else if (!strcmp(name, "g_muteOnFocusLost")) {
+      g_muteOnFocusLost = atoi(value) != 0;
+      apply_master_volume();
+   }
+}
+
+// the master volume as set, or none while the window is out of focus (if so asked)
+void apply_master_volume()
+{
+   const bool silent = g_muteOnFocusLost && !g_windowFocused;
+   SFX_SetMasterVolume(silent ? -10000 : to_millibels(g_masterVolume * g_effectsVolume));
+   kexui::SetAudioVolumes(silent ? 0.0f : 0.8f * g_masterVolume, silent ? 0.0f : g_masterVolume * g_effectsVolume);
 }
 
 const char* options_file()
@@ -740,8 +836,9 @@ void options_ready()
    if (done || !g_pInputBinder)
       return;
    done = true;
+   g_binderReady = true;
    options_load();
-   kexui::ThiefOptionsInit(option_get, option_set);
+   kexui::ThiefOptionsRefresh();
 }
 
 // the loading screen's "Continue" and difficulty (drkdebrf.cpp's, DarkKexUILoading)
@@ -769,8 +866,177 @@ int thief_loader_reset(lua_State*)
    return 0;
 }
 
+//------------------------------------------------------------
+// The Controls pages' keys (kexui_binds.cpp): the input binder's, in the
+// game's context, as the classic options had them; kept in user.bnd.
+//
+
+bool g_trapping = false;
+ulong g_trapOldContext = 0;
+std::string g_trapCommand;
+
+bool lr_modifier(const char* c)
+{
+   return !strcmp(c, "lalt") || !strcmp(c, "ralt") || !strcmp(c, "lctrl") || !strcmp(c, "rctrl") ||
+          !strcmp(c, "lshift") || !strcmp(c, "rshift");
+}
+
+// a control as people call it: "mouse1" Left Mouse, "keypad_up" Keypad Up, "w" W
+std::string pretty_control(const std::string& c)
+{
+   static const struct { const char* name; const char* shown; } kNames[] = {
+      {"mouse1", "Left Mouse"}, {"mouse2", "Right Mouse"}, {"mouse3", "Middle Mouse"}, {"mouse4", "Mouse 4"},
+      {"mouse_wheel", "Mouse Wheel"}, {"mousedouble1", "Double Left Mouse"}, {"mousedouble2", "Double Right Mouse"},
+      {"shift", "Shift"}, {"ctrl", "Ctrl"}, {"alt", "Alt"}, {"esc", "Esc"}, {"enter", "Enter"},
+      {"space", "Space"}, {"backspace", "Backspace"}, {"tab", "Tab"}, {"ins", "Insert"}, {"del", "Delete"},
+      {"home", "Home"}, {"end", "End"}, {"pgup", "Page Up"}, {"pgdn", "Page Down"}, {"up", "Up"}, {"down", "Down"},
+      {"left", "Left"}, {"right", "Right"}, {"caps_lock", "Caps Lock"},
+   };
+   for (const auto& n : kNames)
+      if (c == n.name)
+         return n.shown;
+   std::string out = c;
+   if (!out.compare(0, 7, "keypad_"))
+      out = "Keypad " + out.substr(7);
+   bool start = true;
+   for (char& ch : out) {
+      if (ch == '_')
+         ch = ' ';
+      if (start)
+         ch = char(toupper((unsigned char)ch));
+      start = ch == ' ';
+   }
+   return out;
+}
+
+std::vector<std::string> controls_for(const char* cmd)
+{
+   std::vector<std::string> out;
+   if (!g_pInputBinder || !g_binderReady || !cmd || !*cmd)
+      return out;
+   ulong old = 0;
+   g_pInputBinder->GetContext(&old);
+   g_pInputBinder->SetContext(HK_GAME_MODE, FALSE);
+   char control[64] = "";
+   g_pInputBinder->GetControlFromCmdStart((char*)cmd, control);
+   for (int guard = 0; *control && guard < 32; ++guard) {
+      out.push_back(control);
+      g_pInputBinder->GetControlFromCmdNext(control);
+   }
+   g_pInputBinder->SetContext(old, FALSE);
+   return out;
+}
+
+const char* bind_keys(const char* cmd)
+{
+   static std::string text;
+   text.clear();
+   for (const std::string& control : controls_for(cmd)) {
+      char parts[4][32];
+      long n = 0;
+      std::string copy = control;
+      g_pInputBinder->DecomposeControl(&copy[0], parts, &n);
+      bool skip = false;
+      std::string shown;
+      for (long i = 0; i < n; ++i) {
+         skip = skip || lr_modifier(parts[i]);
+         shown += (i ? "+" : "") + pretty_control(parts[i]);
+      }
+      if (!skip && !shown.empty())
+         text += shown + "\n";
+   }
+   return text.c_str();
+}
+
+void bind_clear(const char* cmd)
+{
+   if (!g_pInputBinder || !g_binderReady)
+      return;
+   ulong old = 0;
+   g_pInputBinder->GetContext(&old);
+   g_pInputBinder->SetContext(HK_GAME_MODE, FALSE);
+   for (const std::string& control : controls_for(cmd)) {
+      std::string line = "unbind " + control;
+      g_pInputBinder->ProcessCmd(line.c_str());
+   }
+   g_pInputBinder->SetContext(old, FALSE);
+}
+
+// its keys as dark.bnd (the game's own defaults) has them
+void bind_reset(const char* cmd)
+{
+   if (!g_pInputBinder || !g_binderReady || !cmd)
+      return;
+   bind_clear(cmd);
+   const char* base = DarkContentBasePath();
+   FILE* f = fopen((std::string(base ? base : ".") + "/dark.bnd").c_str(), "r");
+   if (!f)
+      return;
+   ulong old = 0;
+   g_pInputBinder->GetContext(&old);
+   g_pInputBinder->SetContext(HK_GAME_MODE, FALSE);
+   char line[256];
+   while (fgets(line, sizeof(line), f)) {
+      char control[64], rest[192];
+      if (sscanf(line, " bind %63s %191[^\r\n]", control, rest) != 2)
+         continue;
+      std::string what = rest;
+      while (!what.empty() && isspace((unsigned char)what.back()))
+         what.pop_back();
+      if (what.size() >= 2 && what.front() == '"' && what.back() == '"')
+         what = what.substr(1, what.size() - 2);
+      if (what == cmd) {
+         const std::string bind = std::string("bind ") + control + " " + rest;
+         g_pInputBinder->ProcessCmd(bind.c_str());
+      }
+   }
+   fclose(f);
+   g_pInputBinder->SetContext(old, FALSE);
+}
+
+BOOL bind_filter(char* control, const char*, void*)
+{
+   // Escape: never mind (as the classic options had it)
+   if (!strcmp(control, "esc") || !strcmp(control, "joy_move") || !strcmp(control, "scroll_lock"))
+      return FALSE;
+   return TRUE;
+}
+
+void bind_done(BOOL)
+{
+   g_trapping = false;
+   if (g_pInputBinder)
+      g_pInputBinder->SetContext(g_trapOldContext, TRUE);
+   kexui::BindCaptureDone();
+}
+
+void bind_start(const char* cmd)
+{
+   if (!g_pInputBinder || !g_binderReady || g_trapping || !cmd) {
+      kexui::BindCaptureDone();
+      return;
+   }
+   g_trapCommand = cmd;   // (the binder keeps the pointer until it's done)
+   g_pInputBinder->GetContext(&g_trapOldContext);
+   g_pInputBinder->SetContext(HK_GAME_MODE, TRUE);
+   g_trapping = true;
+   g_pInputBinder->TrapBind(g_trapCommand.c_str(), bind_filter, bind_done, nullptr);
+}
+
+void binds_save()
+{
+   if (!g_pInputBinder || !g_binderReady)
+      return;
+   ulong old = 0;
+   g_pInputBinder->GetContext(&old);
+   g_pInputBinder->SetContext(HK_GAME_MODE, TRUE);
+   g_pInputBinder->SaveBndFile("user.bnd", (char*)"; Thief RT: your controls (the Remastered menus)");
+   g_pInputBinder->SetContext(old, TRUE);
+}
+
 int thief_save_config(lua_State*)
 {
+   binds_save();
    if (FILE* f = fopen(options_file(), "w")) {
       for (const auto& kv : g_optionValues)
          fprintf(f, "%s %s\n", kv.first.c_str(), kv.second.c_str());
@@ -1173,6 +1439,13 @@ void register_functions()
 
 bool ui_event_hook(const void* ev)
 {
+   // (a key being bound: the binder has the next key or button, not the pages)
+   if (g_trapping) {
+      const SDL_Event* e = static_cast<const SDL_Event*>(ev);
+      if (e->type == SDL_KEYDOWN || e->type == SDL_KEYUP || e->type == SDL_MOUSEBUTTONDOWN ||
+          e->type == SDL_MOUSEBUTTONUP || e->type == SDL_MOUSEWHEEL || e->type == SDL_TEXTINPUT)
+         return false;
+   }
    return kexui::HandleSDLEvent(ev);
 }
 
@@ -1280,6 +1553,12 @@ BOOL DarkKexUIInit(void)
    mods_scan();
    mods_send();
    DarkRenderSetTestPageQuery([]() -> const char* { return kexui::Showing() ? kexui::TopPath() : ""; });
+   DarkRenderSetFocusHook([](bool focused) {
+      g_windowFocused = focused;
+      apply_master_volume();
+   });
+   kexui::ThiefOptionsInit(option_get, option_set);
+   kexui::SetBindHooks(kexui::BindHooks{bind_keys, bind_start, bind_reset, bind_clear});
    kexui::SetVideoDecoder(MovieBackendLoopOpen, MovieBackendLoopFrame, MovieBackendLoopClose);
    kexui::SetMoviePlayer([](const char* path) { MoviePanelPath(path); });
    kexui::SetPortOptions(DarkRenderOptionsTitle(), DarkRenderOptionRows, DarkRenderOptionLabel,

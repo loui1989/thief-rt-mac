@@ -507,7 +507,8 @@ if(DARK_BUILD_ENGINE)
         unixsrc/kexui/kexui_widgets.cpp
         unixsrc/kexui/kexui_vault.cpp
         unixsrc/kexui/kexui_audio.cpp
-        unixsrc/kexui/kexui_movie.cpp)
+        unixsrc/kexui/kexui_movie.cpp
+        unixsrc/kexui/kexui_binds.cpp)
       target_link_libraries(dark_kexui PUBLIC RmlUi::RmlUi RmlUi::Lua dark_lua)
       if(TARGET SDL2::SDL2)
         target_link_libraries(dark_kexui PRIVATE SDL2::SDL2)

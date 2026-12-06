@@ -250,6 +250,8 @@ const char *const kOptionNames[] = {
    "snd_mastervolume", "snd_volume", "snd_ambientvolume", "snd_movievolume", "snd_driver", "snd_speaker_mode",
    "snd_kex_hrtf", "rml_reverb", "snd_kex_reverbcrossfade", "enable_subtitles", "enable_nonverbal",
    "enable_sub_bark", "enable_sub_info", "cc_enable", "g_muteOnFocusLost",
+   // the port's own (the Video page: kexui.cpp's)
+   "window_mode", "renderer",
 };
 std::map<std::string, std::string> g_options;
 OptionGet g_optionGet = nullptr;
@@ -324,7 +326,15 @@ void find_languages()
       closedir(d);
    }
    std::sort(g_languages.begin(), g_languages.end(),
-             [](const sLang &a, const sLang &b) { return a.id == "english" || (b.id != "english" && a.id < b.id); });
+             [](const sLang &a, const sLang &b) {
+                // (English first; a strict order -- one that called English
+                // "before" itself broke std::sort, and the heap with it)
+                if (a.id == b.id)
+                   return false;
+                if (a.id == "english" || b.id == "english")
+                   return a.id == "english";
+                return a.id < b.id;
+             });
 }
 
 struct sNamed
@@ -573,6 +583,7 @@ void placeholder_models(Rml::Context *ctx)
       c.BindFunc("page_offset", [](Rml::Variant &v) { v = 1; });
       g_mapModel = c.GetModelHandle();
    }
+   RegisterBindFunctions();
    Register("kex", "ach_select", ach_select);
    Register("thief", "select_campaign", select_campaign);
    Register("thief", "cancel_extract", nothing);
