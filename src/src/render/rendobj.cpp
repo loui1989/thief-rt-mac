@@ -143,6 +143,7 @@ static BOOL rt_first_person_object(ObjID obj)
    return PlayerObjectExists() && obj == GetWeaponObjID(PlayerObject());
 }
 #endif
+#include <time.h>
 #include <dbmem.h>
 
 
@@ -2428,6 +2429,11 @@ void rendobj_setup_obj(ObjID obj_id, int type)
 // check the test block for if we are the "hot spot"
 // also holds the code for naming objects on screen, which should get moved
 
+// (the OpenGL performance log's, opengl.cpp: seconds lighting the objects,
+// drawing them by kind -- md models, meshes, the rest -- and how many)
+extern "C" int g_RendObjProfile = 0;
+extern "C" double g_RendObjProfileLight = 0, g_RendObjProfileSecs[3] = {0, 0, 0};
+extern "C" int g_RendObjProfileCount[3] = {0, 0, 0};
 BOOL rendobj_core_render_object(ObjID obj, int fragment, int idx, uchar *clut,
                                 BOOL (*rendfunc)(int, ObjID, int, int, uchar*),
                                 model_funcs *ptmf)
@@ -2449,7 +2455,14 @@ BOOL rendobj_core_render_object(ObjID obj, int fragment, int idx, uchar *clut,
       return TRUE;
 #endif
 
+   // (the OpenGL performance log's: the objects' time, by kind)
+   struct timespec prof_a, prof_b, prof_c;
+   const BOOL prof_on = g_RendObjProfile;
+   if (prof_on)
+      clock_gettime(CLOCK_MONOTONIC, &prof_a);
    setup_object_lighting(obj, 0, 0);
+   if (prof_on)
+      clock_gettime(CLOCK_MONOTONIC, &prof_b);
 
    ptmf->setup(obj);
 
@@ -2508,6 +2521,15 @@ BOOL rendobj_core_render_object(ObjID obj, int fragment, int idx, uchar *clut,
    rendobj_stop_translucency(obj);
 
    ptmf->finish(obj);
+   if (prof_on)
+   {
+      clock_gettime(CLOCK_MONOTONIC, &prof_c);
+      const int t = rendobj_type(obj);
+      const int k = t == OM_TYPE_MD ? 0 : t == OM_TYPE_MESH ? 1 : 2;
+      g_RendObjProfileLight += (prof_b.tv_sec - prof_a.tv_sec) + (prof_b.tv_nsec - prof_a.tv_nsec) * 1e-9;
+      g_RendObjProfileSecs[k] += (prof_c.tv_sec - prof_b.tv_sec) + (prof_c.tv_nsec - prof_b.tv_nsec) * 1e-9;
+      ++g_RendObjProfileCount[k];
+   }
    return rval;
 }
 
