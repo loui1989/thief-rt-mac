@@ -1200,7 +1200,7 @@ void lgd3d_set_linear(BOOL lin)
    linear = lin;
 }
 
-static BOOL zlinear = FALSE;
+static BOOL zlinear = FALSE;   // (declared before, lgd3d_world_depth)
 void lgd3d_set_zlinear(BOOL lin)
 {
    zlinear = lin;
@@ -1985,6 +1985,43 @@ void lgd3d_clear(int c)
    PolyFree(4, vlist);
 
    next_id = save_id;
+}
+
+// ---- the OpenGL renderer's world from buffers (portglw.c) -------------------
+// A world texture bound as a draw of it would bind it -- its picture, its
+// sampler, its see-through state (color key: alpha test) -- for the world's
+// polygons drawn from buffers. Its .mtl's tile factor in uvScale, and
+// whether it has moving layers (drawn the old way: passes). The backend's
+// texture, or NULL.
+void *lgd3d_world_texture(grs_bitmap *bm, float *uvScale, int *passes)
+{
+   uvScale[0] = uvScale[1] = 1.0f;
+   *passes = 0;
+   if (!bm)
+      return NULL;
+   lgd3d_set_texture_level(0);
+   lgd3d_set_texture(bm);
+   prim_setup();
+   uvScale[0] = modern_uv_scale[0];
+   uvScale[1] = modern_uv_scale[1];
+   *passes = modern_passes != NULL;
+   if (tex_id < 0 || tex_id >= LGD3D_MAX_TEXTURES)
+      return NULL;
+   return modern_texture_or_white(tex_id, 0);
+}
+
+// The depth the game's polygons are drawn at (setz, with no bias): z1 - z2 / z
+// (z: the distance along the view), and the screen offset added to their x, y.
+// 0: the depth is not that (no z-buffer: linear, or set by hand)
+static BOOL zlinear;
+int lgd3d_world_depth(float *z1o, float *z2o, float *xoff, float *yoff)
+{
+   const double base = z_far / (z_far - z_near);
+   *z1o = (float)base;
+   *z2o = (float)(z_near * base);
+   *xoff = x_offset;
+   *yoff = y_offset;
+   return !lgd3d_z_normal && !zlinear;
 }
 
 int lgd3d_TrifanMTD(int n, r3s_point **ppl, LGD3D_tex_coord **uv2)

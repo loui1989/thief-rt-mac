@@ -926,6 +926,7 @@ extern uchar background_clut[];
 extern bool g2pt_span_clip;
 
 // preload lightmaps for a single region
+extern int portal_glw_drawing;
 void portal_preload_lightmaps(int cell)
 {  PROF
 
@@ -960,7 +961,8 @@ void portal_preload_lightmaps(int cell)
       if (light->anim_light_bitmask & light_bitmask)
          porthw_uncache_lightmap(render);
 
-      if (!(poly->flags & RENDER_DOESNT_LIGHT))
+      // (OpenGL's own, portglw.c, for a polygon drawn from its buffers)
+      if (!(poly->flags & RENDER_DOESNT_LIGHT) && !(portal_glw_drawing && (poly->flags & RENDER_GL_BUFFERED)))
          if (check_surface_visible(r, poly, voff))
             porthw_preload_lightmap(render, light);
 

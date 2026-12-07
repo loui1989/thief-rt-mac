@@ -161,6 +161,7 @@ typedef struct st_PortalLightMap PortalLightMap;
 #define PORTAL_SPLITS_OBJECT    16
 #define RENDER_REBUILD_SURFACE  32   // when lighting or texture has changed
                                      // (not used for one-frame dynamic light)
+#define RENDER_GL_BUFFERED     128   // (ours: OpenGL draws it from its buffers, portglw.c)
 #define RENDER_CALLBACK         64   // called after poly is drawn, so the
                                      // game can overlay extra layers
 

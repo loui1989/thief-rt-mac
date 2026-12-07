@@ -70,6 +70,9 @@ struct Texture {
    // being made (mat), and once made (normal)
    void *mat{};
    GLuint normal{};
+   // its mip levels made (the world drawn from buffers: a far wall's texture
+   // smaller, not shimmering), and its sampler set to use them
+   bool mipped{}, mipFilter{};
 };
 namespace batch { void flush(); extern int g_why[8], g_adds; }   // (the game's draws put together: below)
 SDL_Window *g_window;
@@ -374,6 +377,11 @@ const char kSceneVertexShader[] =
    "layout(location=4) in vec2 texcoord1;\n"
    "layout(location=5) in vec4 world;\n"
    "uniform vec2 viewportSize;\n"
+   // the world drawn from buffers (worldbuf): its points in the world, by
+   // the game's own projection
+   "uniform float worldMode;\n"
+   "uniform mat4 worldToClip;\n"
+   "uniform vec2 uvScale0;\n"
    "out vec4 worldPos;\n"
    "out vec4 linearColor;\n"
    "out float linearFog;\n"
@@ -381,6 +389,11 @@ const char kSceneVertexShader[] =
    "out vec2 uv0;\n"
    "out vec2 uv1;\n"
    "void main(){\n"
+   " if(worldMode>0.5){\n"
+   "  gl_Position=worldToClip*vec4(position.xyz,1.0);float qw=gl_Position.w;\n"
+   "  linearColor=color*qw;linearFog=fog*qw;linearWeight=qw;\n"
+   "  uv0=texcoord0*uvScale0;uv1=texcoord1;gl_PointSize=1.0;worldPos=vec4(position.xyz,1.0);return;\n"
+   " }\n"
    " float q=1.0/max(position.w,0.000001);\n"
    " gl_Position=vec4((position.x/viewportSize.x*2.0-1.0)*q,"
       "(1.0-position.y/viewportSize.y*2.0)*q,"
@@ -2268,6 +2281,7 @@ void bind_texture(int level, Texture *texture)
       }
       if (texture->smooth != g_samplerSmooth[level]) {
          texture->smooth = g_samplerSmooth[level];
+         texture->mipFilter = false;
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
             texture->smooth ? GL_LINEAR : GL_NEAREST);
          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
@@ -3581,6 +3595,11 @@ int RenderBackendUpdateTexture(void *handle,int width,int height,const void *rgb
    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousBinding));
    glActiveTexture(static_cast<GLenum>(previousActive));
 
+   if (error == GL_NO_ERROR && texture->mipped) {
+      glBindTexture(GL_TEXTURE_2D, texture->name);
+      glGenerateMipmap(GL_TEXTURE_2D);
+      glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousBinding));
+   }
    if (error != GL_NO_ERROR)
       return 0;
    texture->width = width;
@@ -3659,6 +3678,228 @@ void RenderBackendSetWorldShadowMesh(const float *xyz, int triangles, const int 
 #endif
    }
 }
+// ---- the world drawn from buffers (portglw.c) -------------------------------
+//
+// The game drew its walls and floors a polygon at a time, clipped to what
+// each portal showed and projected on the CPU: 4 ms of a frame in The
+// Tarnished Mirror's harbour. Here they are in a vertex buffer once a
+// mission, their light maps in atlas pages, and a frame draws the cells in
+// view with a few draws a texture, the depth test sorting them out.
+namespace worldbuf {
+struct Vertex { float x, y, z, u0, v0, u1, v1; };
+std::vector<Vertex> g_verts;                 // (kept: a new context's copy)
+std::vector<std::vector<uint8_t>> g_pageRgba;
+std::vector<GLuint> g_pages;
+int g_pageSize = 0;
+GLuint g_vao = 0, g_vbo = 0;
+SDL_GLContext g_madeFor = nullptr;
+bool g_uploaded = false;
+GLint uWorldMode = -1, uWorldToClip = -1, uUvScale0 = -1;
+bool g_in = false;
+float g_aniso = 0.0f;
+
+void make()
+{
+   if (g_madeFor == g_context && g_vao)
+      return;
+   g_madeFor = g_context;
+   glGenVertexArrays(1, &g_vao);
+   glGenBuffers(1, &g_vbo);
+   glBindVertexArray(g_vao);
+   glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+   const GLsizei stride = sizeof(Vertex);
+   glEnableVertexAttribArray(0);
+   glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(Vertex, x)));
+   glEnableVertexAttribArray(3);
+   glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(Vertex, u0)));
+   glEnableVertexAttribArray(4);
+   glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(Vertex, u1)));
+   glEnableVertexAttribArray(5);
+   glVertexAttribPointer(5, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(Vertex, x)));
+   glDisableVertexAttribArray(1);
+   glDisableVertexAttribArray(2);
+   glBindVertexArray(g_sceneVertexArray);
+   uWorldMode = glGetUniformLocation(g_sceneProgram, "worldMode");
+   uWorldToClip = glGetUniformLocation(g_sceneProgram, "worldToClip");
+   uUvScale0 = glGetUniformLocation(g_sceneProgram, "uvScale0");
+#ifdef GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+   if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")) {
+      GLfloat most = 0.0f;
+      glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &most);
+      g_aniso = std::min(8.0f, most);
+   }
+#endif
+   g_pages.clear();
+   g_uploaded = false;
+}
+
+void upload()
+{
+   if (g_uploaded)
+      return;
+   g_uploaded = true;
+   glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+   glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(g_verts.size() * sizeof(Vertex)),
+                g_verts.empty() ? nullptr : g_verts.data(), GL_STATIC_DRAW);
+   for (GLuint t : g_pages)
+      glDeleteTextures(1, &t);
+   g_pages.assign(g_pageRgba.size(), 0);
+   for (size_t i = 0; i < g_pageRgba.size(); ++i) {
+      glGenTextures(1, &g_pages[i]);
+      glBindTexture(GL_TEXTURE_2D, g_pages[i]);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_pageSize, g_pageSize, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                   g_pageRgba[i].data());
+   }
+   glBindTexture(GL_TEXTURE_2D, 0);
+}
+} // namespace worldbuf
+
+int RenderBackendWorldSetVertices(const float *xyzuvuv, int count)
+{
+   if (!g_context || g_rt || !g_sceneProgram || count < 0)
+      return 0;
+   worldbuf::g_verts.assign(reinterpret_cast<const worldbuf::Vertex *>(xyzuvuv),
+                            reinterpret_cast<const worldbuf::Vertex *>(xyzuvuv) + count);
+   worldbuf::g_uploaded = false;
+   return 1;
+}
+
+int RenderBackendWorldSetPages(int pages, int pageSize)
+{
+   if (!g_context || g_rt || pages < 0 || pageSize <= 0)
+      return 0;
+   worldbuf::g_pageSize = pageSize;
+   worldbuf::g_pageRgba.assign(pages, std::vector<uint8_t>(static_cast<size_t>(pageSize) * pageSize * 4, 255));
+   worldbuf::g_uploaded = false;
+   return 1;
+}
+
+void RenderBackendWorldPutLightmap(int page, int x, int y, int w, int h, const void *rgba)
+{
+   using namespace worldbuf;
+   if (page < 0 || page >= int(g_pageRgba.size()) || w <= 0 || h <= 0 || x < 0 || y < 0 ||
+       x + w > g_pageSize || y + h > g_pageSize || !rgba)
+      return;
+   const uint8_t *src = static_cast<const uint8_t *>(rgba);
+   for (int r = 0; r < h; ++r)
+      memcpy(&g_pageRgba[page][(static_cast<size_t>(y + r) * g_pageSize + x) * 4], src + static_cast<size_t>(r) * w * 4,
+             static_cast<size_t>(w) * 4);
+   if (g_uploaded && page < int(g_pages.size()) && g_madeFor == g_context && g_context) {
+      batch::flush();
+      GLint was = 0;
+      glGetIntegerv(GL_TEXTURE_BINDING_2D, &was);
+      glBindTexture(GL_TEXTURE_2D, g_pages[page]);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+      glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(was));
+   }
+}
+
+void RenderBackendWorldBegin(const float *cam, const float *prj, int frontCCW)
+{
+   using namespace worldbuf;
+   g_in = false;
+   if (!g_context || g_rt || !g_sceneProgram || !cam || !prj || g_width <= 0 || g_height <= 0)
+      return;
+   // clip = (sx * 2 / w - 1) z, (1 - sy * 2 / h) z, (2 depth - 1) z, z: as the
+   // scene's shader has the game's own screen points (q = z)
+   float worldToClip[16];
+   {
+      const float A = prj[0], B = prj[1], C = prj[2], D = prj[3], z1 = prj[4], z2 = prj[5];
+      const float sw = 2.0f / float(g_width), sh = 2.0f / float(g_height);
+      for (int col = 0; col < 4; ++col) {
+         const float rx = cam[col], ry = cam[4 + col], rz = cam[8 + col];
+         worldToClip[col * 4 + 0] = sw * (A * rx + B * rz) - rz;
+         worldToClip[col * 4 + 1] = rz - sh * (C * ry + D * rz);
+         worldToClip[col * 4 + 2] = (2.0f * z1 - 1.0f) * rz - (col == 3 ? 2.0f * z2 : 0.0f);
+         worldToClip[col * 4 + 3] = rz;
+      }
+   }
+   batch::flush();
+   make();
+   upload();
+   glUseProgram(g_sceneProgram);
+   glUniform1f(uWorldMode, 1.0f);
+   glUniformMatrix4fv(uWorldToClip, 1, GL_FALSE, worldToClip);
+   glUniform2f(g_viewportUniform, static_cast<float>(g_width), static_cast<float>(g_height));
+   glUniform1f(g_useTexture1Uniform, 1.0f);
+   glUniform1f(g_minLightUniform, g_minLight);
+   glUniform1f(g_fogEnabledUniform, 0.0f);
+   glUniform1f(g_transparentBlackUniform, 0.0f);
+   if (dyn::uEnabled >= 0)
+      glUniform1f(dyn::uEnabled, dyn::g_active ? 1.0f : 0.0f);
+   glBindVertexArray(g_vao);
+   glVertexAttrib4f(1, 1.0f, 1.0f, 1.0f, 1.0f);
+   glVertexAttrib1f(2, 1.0f);
+   glEnable(GL_DEPTH_TEST);
+   glDepthFunc(GL_LEQUAL);
+   glDepthMask(GL_TRUE);
+   glEnable(GL_CULL_FACE);
+   glCullFace(GL_BACK);
+   glFrontFace(frontCCW ? GL_CCW : GL_CW);
+   g_in = true;
+}
+
+void RenderBackendWorldDraw(int page, float uScale, float vScale, const int *firsts, const int *counts, int runs)
+{
+   using namespace worldbuf;
+   if (!g_in || runs <= 0 || page < 0 || page >= int(g_pages.size()))
+      return;
+   Texture *t = static_cast<Texture *>(g_textures[0]);
+   bind_texture(0, t);
+   if (t) {
+      if (!t->mipped) {
+         glGenerateMipmap(GL_TEXTURE_2D);
+         t->mipped = true;
+         t->mipFilter = false;
+#ifdef GL_TEXTURE_MAX_ANISOTROPY_EXT
+         if (g_aniso > 1.0f)
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, g_aniso);
+#endif
+      }
+      if (!t->mipFilter && t->smooth) {
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+         t->mipFilter = true;
+      }
+   }
+   glActiveTexture(GL_TEXTURE1);
+   glBindTexture(GL_TEXTURE_2D, g_pages[page]);
+   glActiveTexture(GL_TEXTURE0);
+   if (dyn::uNormal >= 0 && dyn::g_active)
+      dyn::bind_normal(t);
+   glUseProgram(g_sceneProgram);
+   apply_blend_state();
+   glUniform1f(g_alphaTestUniform, g_alphaTest ? 1.0f : 0.0f);
+   glUniform2f(uUvScale0, uScale, vScale);
+   static_assert(sizeof(GLint) == sizeof(int), "GLint");
+   glMultiDrawArrays(GL_TRIANGLES, reinterpret_cast<const GLint *>(firsts), reinterpret_cast<const GLsizei *>(counts),
+                     runs);
+   ++perf::g_draws;
+}
+
+void RenderBackendWorldEnd(void)
+{
+   using namespace worldbuf;
+   if (!g_in)
+      return;
+   g_in = false;
+   glUseProgram(g_sceneProgram);
+   glUniform1f(uWorldMode, 0.0f);
+   glDisable(GL_CULL_FACE);
+   glBindVertexArray(g_sceneVertexArray);
+   apply_depth_state();
+   apply_blend_state();
+   bind_texture(1, static_cast<Texture *>(g_textures[1]));
+   bind_texture(0, static_cast<Texture *>(g_textures[0]));
+}
+
 namespace { std::vector<float> g_lavaLights; }   // x, y, z, area (feet)
 void RenderBackendSetLavaLights(const float *xyza, int count)
 {

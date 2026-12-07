@@ -3184,6 +3184,13 @@ void portal_render_scene(Position *pos, float zoom)
    // engine's own drawing of the walls and floors uses, and it does not draw
    // them -- see draw_region_lgd3d; the path tracer's light maps are its
    // own, made with the world. 4 ms a frame at Reflections in Red's vista.)
+   // the walls and floors from OpenGL's buffers (portglw.c): drawn first,
+   // the depth test sorting them; the rest of the cells' polygons the old way
+   {
+      extern void portal_glw_frame(const int *cells, int ncells);
+      if (g_lgd3d && !punt_hardware_lighting)
+         portal_glw_frame(active_regions, r_sorted_count);
+   }
    if ((g_lgd3d)&&(!punt_hardware_lighting)
 #ifdef DARK_RT
        && !RenderRTActive()

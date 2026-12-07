@@ -197,6 +197,86 @@ static mxs_real portal_texture_base_v(PortalPolygonRenderInfo *render)
 
 
 
+// The world drawn from buffers (portglw.c): a polygon's texture coordinates
+// at each of its vertices, as draw_surface_lgd3d's (its texture's level 0,
+// laid at its size, hw_wlog), and, lt given, where each falls in its light map
+// in texels (its top-left texel's centre at 0.5), as the multitexture draw
+// has it. 0 if they cannot be (no texture, its axes degenerate).
+int ptdrawhw_world_uvs(PortalCell *r, int cell, PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
+                       PortalLightMap *lt, int voff, grs_bitmap *tex, float *uv, float *lm)
+{
+   extern float *portal_wrext_u_base[];
+   extern float *portal_wrext_v_base[];
+   PortalCell *was_cell = cur_cell;
+   float *was_u = portal_current_wrext_u_base, *was_v = portal_current_wrext_v_base;
+   const int n = poly->num_vertices;
+   mxs_vector *p_uvec = &render->tex_u, *p_vvec = &render->tex_v, *anchor;
+   mxs_real u_scale, v_scale, u_base, v_base, uvd, u2, v2, lmk_u, lmk_v;
+   int i, wl, hl;
+   if (!tex || n < 3)
+      return 0;
+   cur_cell = r;
+   portal_current_wrext_u_base = portal_wrext_u_base[cell];
+   portal_current_wrext_v_base = portal_wrext_v_base[cell];
+   wl = hw_wlog(tex);
+   hl = hw_hlog(tex);
+   u_scale = two_to_n(6 - wl) / portal_worldrep_texture_scale;
+   v_scale = two_to_n(6 - hl) / portal_worldrep_texture_scale;
+   anchor = &r->vpool[r->vertex_list[voff + render->texture_anchor]];
+   uvd = mx_dot_vec(p_uvec, p_vvec);
+   u_base = portal_texture_base_u(render) * u_scale;
+   v_base = portal_texture_base_v(render) * v_scale;
+   u2 = mx_mag2_vec(p_uvec);
+   v2 = mx_mag2_vec(p_vvec);
+   cur_cell = was_cell;
+   portal_current_wrext_u_base = was_u;
+   portal_current_wrext_v_base = was_v;
+   if (u2 < 1e-8f || v2 < 1e-8f)
+      return 0;
+   for (i = 0; i < n; ++i) {
+      mxs_vector *wvec = &r->vpool[r->vertex_list[voff + i]];
+      mxs_vector delta;
+      mxs_real u, v;
+      mx_sub_vec(&delta, wvec, anchor);
+      if (uvd == 0.0) {
+         u = mx_dot_vec(&delta, p_uvec) * (u_scale / u2) + u_base;
+         v = mx_dot_vec(&delta, p_vvec) * (v_scale / v2) + v_base;
+      } else {
+         const mxs_real denom = 1.0f / (u2 * v2 - uvd * uvd);
+         const mxs_real du = mx_dot_vec(&delta, p_uvec), dv = mx_dot_vec(&delta, p_vvec);
+         u = u_base + (v2 * u_scale * denom) * du - (u_scale * denom * uvd) * dv;
+         v = v_base + (u2 * v_scale * denom) * dv - (v_scale * denom * uvd) * du;
+      }
+      uv[i * 2] = (float)u;
+      uv[i * 2 + 1] = (float)v;
+   }
+   if (lt && lm) {
+      // (uv2 * the page's width = u * 2^(wlog - 4) * scale + lm_u0 - base_u,
+      // lm_u0 its place in the page + 0.5)
+      lmk_u = (mxs_real)ldexp(1.0, wl - 4) * portal_worldrep_texture_scale;
+      lmk_v = (mxs_real)ldexp(1.0, hl - 4) * portal_worldrep_texture_scale;
+      for (i = 0; i < n; ++i) {
+         lm[i * 2] = (float)(uv[i * 2] * lmk_u - lt->base_u + 0.5f);
+         lm[i * 2 + 1] = (float)(uv[i * 2 + 1] * lmk_v - lt->base_v + 0.5f);
+      }
+   }
+   return 1;
+}
+
+static bool is_new_sky_surface(ushort texture_id);
+bool portal_is_star_sky_texture(ushort texture_id);
+static int pt_lava_kind(int id);
+// whether a texture id is drawn the old way (portglw.c): the sky, water's
+// reserved ids, lava
+int ptdrawhw_world_special_texture(int id)
+{
+   if (is_new_sky_surface((ushort)id) || portal_is_star_sky_texture((ushort)id))
+      return 1;
+   if (id >= DARK_LIMIT_TERRAIN_WATER_IN_ID && id < DARK_LIMIT_TERRAIN_LEGACY_ID_SLOTS)
+      return 1;
+   return pt_lava_kind(id) != 0;
+}
+
 // this is to set up the sky hack under lgd3d
 int portal_sky_id=-1;
 static float portal_w_min;
@@ -732,6 +812,9 @@ bool portal_is_star_sky_texture(ushort texture_id)
 void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
                         PortalLightMap *lt, int voff, void *clip)
 {
+   extern int portal_glw_drawing;   // (portglw.c: drawn from its buffers)
+   if (portal_glw_drawing && (poly->flags & RENDER_GL_BUFFERED))
+      return;
    int i,n;
    int desired_mip;
    hw_render_info hw;
@@ -1124,6 +1207,9 @@ poly_done:
 void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
                         PortalLightMap *lt, int voff, void *clip)
 {
+   extern int portal_glw_drawing;   // (portglw.c: drawn from its buffers)
+   if (portal_glw_drawing && (poly->flags & RENDER_GL_BUFFERED))
+      return;
    int i,n;
    int desired_mip;
    hw_render_info hw;
@@ -1474,6 +1560,9 @@ poly_done_multi:
 
 void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo *render, int voff, void *clip)
 {
+   extern int portal_glw_drawing;   // (portglw.c: drawn from its buffers)
+   if (portal_glw_drawing && (poly->flags & RENDER_GL_BUFFERED))
+      return;
    int i,n;
    int desired_mip;
    hw_render_info hw;
@@ -1748,6 +1837,9 @@ poly_done_texture:
 void draw_surface_lightmap_only(PortalPolygonCore *poly, PortalPolygonRenderInfo *render,
                         PortalLightMap *lt, int voff, void *clip)
 {
+   extern int portal_glw_drawing;   // (portglw.c: drawn from its buffers)
+   if (portal_glw_drawing && (poly->flags & RENDER_GL_BUFFERED))
+      return;
    int i,n;
    hw_render_info hw;
    r3s_phandle vlist[MAX_VERT], *final;

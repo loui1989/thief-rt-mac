@@ -107,6 +107,23 @@ extern int g_RenderGLWorldPositions;
 void RenderBackendSetWorldShadowMesh(const float *xyz, int triangles,
                                      const int *cellFirst, const float *cellSphere,
                                      int cells);
+// The level's walls and floors drawn from buffers (portglw.c), not a polygon
+// at a time: its vertices once a mission -- x, y, z (feet), the texture's u,
+// v, the light map atlas's u, v (7 floats each) -- and its light maps in atlas
+// pages (RGBA, pageSize square). 0 if it cannot be done (OpenGL only).
+int RenderBackendWorldSetVertices(const float *xyzuvuv, int count);
+int RenderBackendWorldSetPages(int pages, int pageSize);
+void RenderBackendWorldPutLightmap(int page, int x, int y, int w, int h, const void *rgba);
+// A frame's: begun with the camera (world to view: rows x, y, z, 4 each; z
+// along the view), the game's projection (prj: sx = A x / z + B, sy = C y / z
+// + D, depth z1 - z2 / z: A, B, C, D, z1, z2) and how the view is wound
+// (frontCCW: faces counter-clockwise on screen, seen from the front); each
+// draw the bound texture's (the game's texture state, as set for a draw of it,
+// lgd3d_world_texture) with an atlas page, its uv scale, and runs of the
+// vertices (firsts, counts).
+void RenderBackendWorldBegin(const float *cam, const float *prj, int frontCCW);
+void RenderBackendWorldDraw(int page, float uScale, float vScale, const int *firsts, const int *counts, int runs);
+void RenderBackendWorldEnd(void);
 // The level's lava, for its glow on the walls round it: one light over each
 // square of it (13 feet, 4 m, a side), place (feet) and its area there
 // (square feet) -- x, y, z, area each. Once a mission, after the mesh.
