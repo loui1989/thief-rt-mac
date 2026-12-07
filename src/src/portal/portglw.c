@@ -447,7 +447,7 @@ void portal_glw_frame(const int *cells, int ncells)
    portal_glw_drawing = 0;
    if (!glw_wanted() || wr_num_cells <= 0 || ncells <= 0)
       return;
-   if (!lgd3d_world_depth(&z1, &z2, &xo, &yo))
+   if (!lgd3d_world_depth(&z1, &z2, &xo, &yo) || r3d_glob.cur_space == R3_LINEAR_SPACE)
       return;
    if (!g_built || glw_world_changed()) {
       if (!glw_build())
@@ -541,9 +541,11 @@ void portal_glw_frame(const int *cells, int ncells)
    }
 
    glw_camera(cam);
-   prj[0] = r3d_glob.x_prj / 65536.0f;
+   // (sx = x * k / z + x_off, in 16.16: in the projection space x comes
+   // scaled already, k 1; else k is x_prj)
+   prj[0] = (r3d_glob.cur_space == R3_PROJECT_SPACE ? 1.0f : r3d_glob.x_prj) / 65536.0f;
    prj[1] = (r3d_glob.x_off + 0x8000) / 65536.0f + xo;
-   prj[2] = r3d_glob.y_prj / 65536.0f;
+   prj[2] = (r3d_glob.cur_space == R3_PROJECT_SPACE ? 1.0f : r3d_glob.y_prj) / 65536.0f;
    prj[3] = (r3d_glob.y_off + 0x8000) / 65536.0f + yo;
    prj[4] = z1;
    prj[5] = z2;
