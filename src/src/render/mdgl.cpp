@@ -241,8 +241,14 @@ int draw(mds_model *m, mds_parm parms[])
 #define WHY(n) do { ++g_why[n]; return 0; } while (0)
 int draw_inner(mds_model *m, mds_parm parms[])
 {
-   if (!g_MdGlAllowed || !wanted() || !g_lgd3d)
+   if (!g_MdGlAllowed || !wanted() || !g_lgd3d) {
+      static int s_told = 0;
+      if (g_MdGlAllowed == 0 && s_told < 12 && getenv("DARK_GL_MODEL_LOG")) {
+         ++s_told;
+         fprintf(stderr, "GLM: model %.8s drawn from elsewhere (not render_md)\n", m->name);
+      }
       WHY(1);
+   }
    if (r3d_rt_noclip)
       WHY(2);
 #ifdef DARK_RT

@@ -590,6 +590,16 @@ void md_use_lgd3d()
 // The OpenGL renderer's models from buffers (mdgl.cpp): given a model just
 // transformed and lit, draws it and returns TRUE -- or FALSE, drawn here
 int (*md_gl_draw_hook)(mds_model *m, mds_parm parms[]) = NULL;
+// (the OpenGL performance log's: seconds transforming the models, lighting
+// them, and drawing them)
+double g_MdSecs[3];
+#include <time.h>
+static double md_clock(void)
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
 
 void md_render_model(mds_model *m,mds_parm parms[])
 {
@@ -603,10 +613,16 @@ void md_render_model(mds_model *m,mds_parm parms[])
    md_set_buff(m,buff);
    
    // Now transform points and normals and lights
+   {
+   const double t0 = md_clock();
    md_transform_only(m,parms);
+   const double t1 = md_clock();
    // Now render the bastard
    if (!(md_gl_draw_hook && md_gl_draw_hook(m,parms)))
       md_render_only(m,parms);
+   g_MdSecs[0] += t1 - t0;
+   g_MdSecs[2] += md_clock() - t1;
+   }
    
    Free(buff);
 }
@@ -705,11 +721,13 @@ void md_transform_subobj(int i)
       // using the scalar offset here overlaps subobjects' RGB triplets and
       // turns later materials dark or into unrelated colours.
       light_start = mdd_rgb_lighting ? 3 * s->light_start : s->light_start;
+      const double tl = md_clock();
       mdd_light_cback(s->light_num
          ,&mdd.buff_lights[light_start]
          ,&mdd.lights[s->light_start]
          ,&mdd.points[s->point_start]
          ,md_buff_point(s->point_start) );
+      g_MdSecs[1] += md_clock() - tl;
    }
 
    // transform the viewer into object space

@@ -2184,6 +2184,7 @@ extern "C" double g_PortalObjectSeconds;
 extern "C" int g_RendObjProfile;
 extern "C" double g_RendObjProfileLight, g_RendObjProfileSecs[3];
 extern "C" int g_RendObjProfileCount[3];
+extern "C" double g_MdSecs[3];
 void perf::log_line()
 {
    static clk::time_point s_at;
@@ -2210,6 +2211,9 @@ void perf::log_line()
               g_RendObjProfileLight * k, g_RendObjProfileSecs[0] * k, g_RendObjProfileCount[0] / double(s_frames),
               g_RendObjProfileSecs[1] * k, g_RendObjProfileCount[1] / double(s_frames), g_RendObjProfileSecs[2] * k,
               g_RendObjProfileCount[2] / double(s_frames));
+      fprintf(stderr, "OpenGL: the md models (ms per frame): transforming %.2f (of it lighting %.2f), drawing %.2f\n",
+              g_MdSecs[0] * k, g_MdSecs[1] * k, g_MdSecs[2] * k);
+      g_MdSecs[0] = g_MdSecs[1] = g_MdSecs[2] = 0;
       g_RendObjProfileLight = 0;
       for (int q = 0; q < 3; ++q)
          g_RendObjProfileSecs[q] = 0, g_RendObjProfileCount[q] = 0;
