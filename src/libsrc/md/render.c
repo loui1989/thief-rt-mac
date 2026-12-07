@@ -587,6 +587,10 @@ void md_use_lgd3d()
 
 // Normal way to render a model.  Pass in pointer to the model and parms
 // list
+// The OpenGL renderer's models from buffers (mdgl.cpp): given a model just
+// transformed and lit, draws it and returns TRUE -- or FALSE, drawn here
+int (*md_gl_draw_hook)(mds_model *m, mds_parm parms[]) = NULL;
+
 void md_render_model(mds_model *m,mds_parm parms[])
 {
    void *buff;
@@ -601,9 +605,27 @@ void md_render_model(mds_model *m,mds_parm parms[])
    // Now transform points and normals and lights
    md_transform_only(m,parms);
    // Now render the bastard
-   md_render_only(m,parms);
+   if (!(md_gl_draw_hook && md_gl_draw_hook(m,parms)))
+      md_render_only(m,parms);
    
    Free(buff);
+}
+
+// (mdgl.cpp's: the model just transformed -- its points in the view, at a
+// stride; its lights' values, three each when RGB; its normals' dot products
+// with the viewer; its texture coordinates -- and the render's type masks)
+void md_gl_frame(const void **points, int *stride, const float **lights, int *rgb, const float **norms,
+                 const mds_uv **uvs, int *type_and, int *type_or, int *use_alpha)
+{
+   *points = mdd.buff_points;
+   *stride = r3d_glob.cur_stride;
+   *lights = mdd.buff_lights;
+   *rgb = mdd_rgb_lighting ? 1 : 0;
+   *norms = mdd.buff_norms;
+   *uvs = mdd.uvs;
+   *type_and = mdd_type_and;
+   *type_or = mdd_type_or;
+   *use_alpha = mdd.use_alpha ? 1 : 0;
 }
 
 // Given a model, returns the needed size of the buffer for it

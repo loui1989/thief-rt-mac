@@ -1,0 +1,276 @@
+// The OpenGL renderer's models from buffers.
+//
+// The game draws a model (an md model: furniture, lamps, crates, Nightdive's
+// HD ones) a polygon at a time: each clipped, projected and handed to lgd3d
+// on the CPU -- 2.3 ms of a frame for The Tarnished Mirror's harbour's forty
+// models, some of them thousands of polygons. Here a model's triangles are
+// in a vertex buffer once (by texture); a draw still transforms and lights
+// its points on the CPU, as the game does (its moving parts, its lights,
+// self-illumination, the frob highlight), but sends only those -- its
+// points, its lights' values, its faces' tests -- and the GPU projects and
+// colours the triangles as lgd3d did.
+//
+// Drawn the old way still: a translucent model or object, a scaled one, one
+// with calls into other models, one with polygons not texture mapped, the
+// path tracer's, and the objects drawn for the real-time lights' shadows.
+// DARK_GL_MODEL_BUFFERS=0: all of them the old way.
+
+#include <vector>   // (first: the headers below declare C linkage)
+#include <unordered_map>
+#include <algorithm>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <r3d.h>
+#include <lgd3d.h>
+#include <md.h>
+#include <mds.h>
+#include <render_backend.h>
+#ifdef DARK_RT
+#include <render_rt.h>
+#endif
+
+extern "C" {
+extern int (*md_gl_draw_hook)(mds_model *m, mds_parm parms[]);
+void md_gl_frame(const void **points, int *stride, const float **lights, int *rgb, const float **norms,
+                 const mds_uv **uvs, int *type_and, int *type_or, int *use_alpha);
+void md_render_only(mds_model *m, mds_parm pm[]);
+mdf_pgon_cback md_set_pgon_callback(mdf_pgon_cback func);
+void *lgd3d_world_texture(grs_bitmap *bm, float *uvScale, int *passes);
+int lgd3d_current_depth(float *z1o, float *z2o, float *xoff, float *yoff);
+int lgd3d_current_alpha(int *blending);
+extern BOOL g_lgd3d;
+extern int r3d_rt_noclip;
+}
+
+// (rendobj.cpp's render_md: an unscaled model of an object, drawn as itself)
+extern "C" int g_MdGlAllowed = 0;
+
+namespace
+{
+struct sMdGlRun
+{
+   int first, count, slot;
+};
+
+struct sMdGlModel
+{
+   const mds_model *model = nullptr;
+   ulong size = 0;
+   bool ok = false;
+   void *gpu = nullptr;
+   std::vector<sMdGlRun> runs;
+   int nlights = 0, nnorms = 0;
+};
+
+std::unordered_map<const void *, sMdGlModel *> g_models;
+std::unordered_map<const void *, char> g_texPasses;   // bitmap: 1 none, 2 moving layers
+
+// building: the model's polygons, as its render visits them
+std::vector<mds_pgon *> g_recorded;
+void record_pgon(mds_pgon *p)
+{
+   g_recorded.push_back(p);
+}
+
+struct sCorner
+{
+   float v[6];
+   int slot;
+};
+
+int wanted()
+{
+   static int s_env = -1;
+   if (s_env < 0) {
+      const char *e = getenv("DARK_GL_MODEL_BUFFERS");
+      s_env = !(e && e[0] == '0');
+   }
+   return s_env;
+}
+
+void build(sMdGlModel *g, mds_model *m, mds_parm parms[])
+{
+   const void *points;
+   int stride, rgb, type_and, type_or, use_alpha;
+   const float *lights, *norms;
+   const mds_uv *uvs;
+   md_gl_frame(&points, &stride, &lights, &rgb, &norms, &uvs, &type_and, &type_or, &use_alpha);
+   g->model = m;
+   g->size = m->mod_size;
+   g->ok = false;
+   g->nlights = int((m->norm_off - m->light_off) / sizeof(mds_light));
+   g->nnorms = int((m->pgon_off - m->norm_off) / sizeof(mxs_vector));
+   if (m->vcalls > 0 || g->nlights < 0 || g->nnorms <= 0)
+      return;
+   // every polygon, as the render visits them (the tree, the parts)
+   g_recorded.clear();
+   mdf_pgon_cback old = md_set_pgon_callback(record_pgon);
+   md_render_only(m, parms);
+   md_set_pgon_callback(old);
+   std::vector<sCorner> corners;
+   std::vector<char> seen(m->pgons + 1, 0);
+   for (mds_pgon *p : g_recorded) {
+      if (p->index < m->pgons) {
+         if (seen[p->index])
+            continue;
+         seen[p->index] = 1;
+      }
+      const int type = p->type;
+      if ((type & MD_PGON_PRIM_MASK) != MD_PGON_PRIM_TMAP || p->num < 3)
+         return;   // (a coloured polygon: the whole model the old way)
+      const int n = p->num;
+      for (int i = 0; i < n; ++i)
+         if (p->verts[i] >= m->verts)
+            return;
+      if (use_alpha) {
+         mds_pgon_aux *a = (mds_pgon_aux *)(&p->verts[n * 3]);
+         if (a->mat < m->mats && md_amat(m, a->mat)->trans > 0.0f)
+            return;   // (see-through: sorted, the old way)
+      }
+      const bool lit = (type & MD_PGON_LIGHT_ON) != 0;
+      for (int k = 1; k + 1 < n; ++k) {
+         const int idx[3] = {0, k, k + 1};
+         for (int j = 0; j < 3; ++j) {
+            const int i = idx[j];
+            sCorner c;
+            c.slot = p->data;
+            c.v[0] = float(p->verts[i]);
+            c.v[1] = lit ? float(p->verts[n + i] + 1) : 0.0f;
+            c.v[2] = float(p->norm);
+            c.v[3] = p->d;
+            const mds_uv &uv = uvs[p->verts[2 * n + i]];
+            c.v[4] = uv.u;
+            c.v[5] = uv.v;
+            corners.push_back(c);
+         }
+      }
+   }
+   if (corners.empty())
+      return;
+   std::stable_sort(corners.begin(), corners.end(), [](const sCorner &a, const sCorner &b) { return a.slot < b.slot; });
+   std::vector<float> flat;
+   flat.reserve(corners.size() * 6);
+   for (size_t i = 0; i < corners.size(); ++i) {
+      flat.insert(flat.end(), corners[i].v, corners[i].v + 6);
+      if (g->runs.empty() || g->runs.back().slot != corners[i].slot)
+         g->runs.push_back({int(i), 0, corners[i].slot});
+      ++g->runs.back().count;
+   }
+   g->gpu = RenderBackendModelCreate(flat.data(), int(corners.size()));
+   g->ok = g->gpu != nullptr;
+}
+
+std::vector<float> g_points, g_lights;
+
+int draw(mds_model *m, mds_parm parms[])
+{
+   if (!g_MdGlAllowed || !wanted() || !g_lgd3d || r3d_rt_noclip)
+      return 0;
+#ifdef DARK_RT
+   if (RenderRTActive())
+      return 0;
+#endif
+   if (RenderBackendCapturingObjects() || r3d_glob.cur_space == R3_LINEAR_SPACE)
+      return 0;
+   float prj[6], xo, yo;
+   if (!lgd3d_current_depth(&prj[4], &prj[5], &xo, &yo))
+      return 0;
+   int blending = 0;
+   const int alpha = lgd3d_current_alpha(&blending);
+   if (alpha < 0 || blending)
+      return 0;   // (see-through: sorted, the old way)
+   const void *points;
+   int stride, rgb, type_and, type_or, use_alpha;
+   const float *lights, *norms;
+   const mds_uv *uvs;
+   md_gl_frame(&points, &stride, &lights, &rgb, &norms, &uvs, &type_and, &type_or, &use_alpha);
+   if (type_or != 0 || (type_and & (MD_PGON_PRIM_MASK | MD_PGON_COLOR_MASK)) != (MD_PGON_PRIM_MASK | MD_PGON_COLOR_MASK))
+      return 0;   // (drawn solid or as wire: the editor's)
+
+   sMdGlModel *&g = g_models[m];
+   if (g && (g->model != m || g->size != m->mod_size)) {
+      RenderBackendModelDestroy(g->gpu);
+      delete g;
+      g = nullptr;
+   }
+   if (!g) {
+      g = new sMdGlModel;
+      build(g, m, parms);
+   }
+   if (!g->ok)
+      return 0;
+   // the textures: none with moving layers (those drawn the old way)
+   for (const sMdGlRun &r : g->runs) {
+      grs_bitmap *tex = r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
+      if (!tex)
+         continue;
+      char &k = g_texPasses[tex];
+      if (!k) {
+         float sc[2];
+         int passes = 0;
+         lgd3d_world_texture(tex, sc, &passes);
+         k = passes ? 2 : 1;
+      }
+      if (k == 2)
+         return 0;
+   }
+
+   // this frame's: the points as the view has them, the lights, the faces
+   g_points.resize(size_t(m->verts) * 4);
+   for (int i = 0; i < m->verts; ++i) {
+      const r3s_point *p = (const r3s_point *)((const uchar *)points + size_t(i) * stride);
+      g_points[i * 4] = p->p.x;
+      g_points[i * 4 + 1] = p->p.y;
+      g_points[i * 4 + 2] = p->p.z;
+      g_points[i * 4 + 3] = 0.0f;
+   }
+   g_lights.resize(size_t(std::max(g->nlights, 1)) * 4);
+   for (int i = 0; i < g->nlights; ++i) {
+      if (rgb) {
+         g_lights[i * 4] = lights[i * 3];
+         g_lights[i * 4 + 1] = lights[i * 3 + 1];
+         g_lights[i * 4 + 2] = lights[i * 3 + 2];
+      } else
+         g_lights[i * 4] = g_lights[i * 4 + 1] = g_lights[i * 4 + 2] = lights[i];
+      g_lights[i * 4 + 3] = 0.0f;
+   }
+   const bool proj = r3d_glob.cur_space == R3_PROJECT_SPACE;
+   prj[0] = (proj ? 1.0f : r3d_glob.x_prj) / 65536.0f;
+   prj[1] = (r3d_glob.x_off + 0x8000) / 65536.0f + xo;
+   prj[2] = (proj ? 1.0f : r3d_glob.y_prj) / 65536.0f;
+   prj[3] = (r3d_glob.y_off + 0x8000) / 65536.0f + yo;
+   if (!RenderBackendModelBegin(g->gpu, g_points.data(), m->verts, g_lights.data(), g->nlights, norms, g->nnorms, prj,
+                                (type_and & MD_PGON_LIGHT_ON) ? (rgb ? 2 : 1) : 0, alpha / 255.0f))
+      return 0;
+   for (const sMdGlRun &r : g->runs) {
+      grs_bitmap *tex = r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
+      if (!tex)
+         continue;
+      float sc[2];
+      int passes = 0;
+      if (lgd3d_world_texture(tex, sc, &passes))
+         RenderBackendModelDraw(r.first, r.count, sc[0], sc[1]);
+   }
+   RenderBackendModelEnd();
+   return 1;
+}
+
+struct sInstall
+{
+   sInstall() { md_gl_draw_hook = draw; }
+} g_install;
+} // namespace
+
+// a model let go (objmodel.c FreeModel): its buffers too
+extern "C" void mdgl_forget(const void *model)
+{
+   auto it = g_models.find(model);
+   if (it == g_models.end())
+      return;
+   if (it->second) {
+      RenderBackendModelDestroy(it->second->gpu);
+      delete it->second;
+   }
+   g_models.erase(it);
+}

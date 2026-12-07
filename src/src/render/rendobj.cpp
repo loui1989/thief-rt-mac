@@ -1437,7 +1437,13 @@ static BOOL render_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
       //    do something smart with it
 
       if (rendobjScaleVec==&rendobjUnitScale)
+      {
+         // (OpenGL may draw it from its buffers: mdgl.cpp)
+         extern int g_MdGlAllowed;
+         g_MdGlAllowed = 1;
          loc_render_model(m,parms);
+         g_MdGlAllowed = 0;
+      }
       else
       {
           mds_model *new_md=md_scale_model(NULL,m,rendobjScaleVec,TRUE);

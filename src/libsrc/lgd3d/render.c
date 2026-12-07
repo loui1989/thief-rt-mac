@@ -2013,6 +2013,22 @@ void *lgd3d_world_texture(grs_bitmap *bm, float *uvScale, int *passes)
    return modern_texture_or_white(tex_id, 0);
 }
 
+// The same as now set (the objects': their bias in it), and the alpha and
+// blending a polygon would be drawn with (mdgl.cpp)
+int lgd3d_current_depth(float *z1o, float *z2o, float *xoff, float *yoff)
+{
+   *z1o = (float)z1;
+   *z2o = (float)z2;
+   *xoff = x_offset;
+   *yoff = y_offset;
+   return !lgd3d_z_normal && !zlinear;
+}
+int lgd3d_current_alpha(int *blending)
+{
+   *blending = lgd3d_blend;
+   return lgd3d_iterated_alpha ? -1 : lgd3d_alpha;
+}
+
 // The depth the game's polygons are drawn at (setz, with no bias): z1 - z2 / z
 // (z: the distance along the view), and the screen offset added to their x, y.
 // 0: the depth is not that (no z-buffer: linear, or set by hand)

@@ -611,7 +611,8 @@ if(DARK_BUILD_ENGINE)
       "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkdml.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkkexui.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/dark/drkitempic.cpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/portal/portglw.c")
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/portal/portglw.c"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/render/mdgl.cpp")
 
     # These generated scanners deliberately use the same private helper
     # names. Match the Visual Studio source-level definition for both apps.

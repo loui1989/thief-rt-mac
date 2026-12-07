@@ -734,6 +734,12 @@ static BOOL FreeModel(int idx, BOOL drop)
             }
             else
                FreeTextures(mh);
+            if (mh->type == OM_TYPE_MD)
+            {
+               // (its OpenGL buffers, mdgl.cpp)
+               extern void mdgl_forget(const void *model);
+               mdgl_forget(objmodelGetModel(idx));
+            }
             IRes_Unlock(mh->mhandle);
             if (drop)
                if (!IRes_Drop(mh->mhandle))

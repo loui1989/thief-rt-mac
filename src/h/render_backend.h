@@ -124,6 +124,23 @@ void RenderBackendWorldPutLightmap(int page, int x, int y, int w, int h, const v
 void RenderBackendWorldBegin(const float *cam, const float *prj, int frontCCW);
 void RenderBackendWorldDraw(int page, float uScale, float vScale, const int *firsts, const int *counts, int runs);
 void RenderBackendWorldEnd(void);
+// A model drawn from buffers (mdgl.cpp): its triangles' corners once --
+// each its point's index, its light's index + 1 (0: unlit), its polygon's
+// normal's index and plane distance, its u, v (6 floats) -- then, a draw, its
+// points as the view has them now (x, y, z, w: 4 floats each), its lights'
+// values (r, g, b, 0), its normals' dot products with the viewer, the
+// projection (as RenderBackendWorldBegin's, the depth's bias in it), its
+// lighting (0 none, 1 grey, 2 RGB) and alpha (0..1); then runs of its
+// corners, each with the game's texture state set for it.
+void *RenderBackendModelCreate(const float *corners, int count);
+void RenderBackendModelDestroy(void *model);
+int RenderBackendModelBegin(void *model, const float *points, int npoints, const float *lights, int nlights,
+                            const float *norms, int nnorms, const float *prj, int lighting, float alpha);
+void RenderBackendModelDraw(int first, int count, float uScale, float vScale);
+void RenderBackendModelEnd(void);
+// whether the objects are being captured (for the real-time lights'
+// shadows): drawn the old way then
+int RenderBackendCapturingObjects(void);
 // The level's lava, for its glow on the walls round it: one light over each
 // square of it (13 feet, 4 m, a side), place (feet) and its area there
 // (square feet) -- x, y, z, area each. Once a mission, after the mesh.
