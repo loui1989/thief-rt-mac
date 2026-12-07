@@ -23,7 +23,7 @@
 
 #define __CPPTOOLSAPI
 
-#if defined (_WIN32)
+#if defined (DARK_WIN32)
     #ifndef LoadString
         #ifdef UNICODE
             #define LoadString  LoadStringW

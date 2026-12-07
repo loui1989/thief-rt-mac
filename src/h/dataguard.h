@@ -47,7 +47,7 @@ static inline int DarkBufferHasNull(const char *buffer, size_t size)
 
 static inline int DarkFileSeek64(FILE *file, int64_t offset, int origin)
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
    return _fseeki64(file,offset,origin);
 #else
    return fseeko(file,(off_t)offset,origin);
@@ -56,7 +56,7 @@ static inline int DarkFileSeek64(FILE *file, int64_t offset, int origin)
 
 static inline int64_t DarkFileTell64(FILE *file)
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
    return _ftelli64(file);
 #else
    return (int64_t)ftello(file);

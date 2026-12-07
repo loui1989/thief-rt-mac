@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <ctype.h>
 #include <string.h>
-#ifndef _WIN32
+#ifndef DARK_WIN32
 #include <dirent.h>
 #include <sys/stat.h>
 #endif
@@ -695,7 +695,7 @@ void cSearchPath::SetupSingleStore(const char* pStorePath, int fRecurse)
 #ifndef SEARCH_TEST_SKIP_ENUM
 			pStore->EnumerateLevel(StorageSetupCallback, FALSE, fRecurse == 2, &pData);
 #endif
-#ifndef _WIN32
+#ifndef DARK_WIN32
 			AddMissedSubfolders(pNode, pStorePath);
 #endif
 		}
@@ -729,7 +729,7 @@ void cSearchPath::Dump(const char* pProbe)
 	fprintf(stderr, "Search path %p: %d folders (looking for %s)\n", (void*)this, n, pProbe ? pProbe : "-");
 }
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
 // A folder's subfolders, listed by the file system: on the Mac the folder
 // store's own listing added none of a fan mission's snd/<folder>/ (its
 // sounds were never found, though the same code finds them on Linux), while

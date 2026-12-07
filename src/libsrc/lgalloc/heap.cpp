@@ -107,7 +107,7 @@ const unsigned kMaxAllocSize    = UINT_MAX - kUnitSize;
 // Placement operator new
 //
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
 inline void * operator new(size_t, void *p)
 {
     return p;

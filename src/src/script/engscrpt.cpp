@@ -119,7 +119,7 @@ namespace
 
 char *NextToken(char *text, const char *delimiters, char **context)
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
    return strtok_s(text, delimiters, context);
 #else
    return strtok_r(text, delimiters, context);
@@ -136,7 +136,7 @@ void JoinContentPath(char *output, size_t size, const char *root,
                      const char *leaf)
 {
    const size_t rootLength = root ? strlen(root) : 0;
-#ifdef _WIN32
+#ifdef DARK_WIN32
    const char *separator = "\\";
 #else
    const char *separator = "/";

@@ -20,13 +20,19 @@
 #include <unordered_map>
 #include <vector>
 #include <unistd.h>
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__) || defined(__MINGW32__)
 #include <execinfo.h>
 #endif
 
-// Desktop SDL hosts: Linux, Android (through the SDL Java glue) and macOS.
-#if defined(__linux__) || defined(__APPLE__)
+// Desktop SDL hosts: Linux, Android (through the SDL Java glue), macOS and
+// Windows (MinGW).
+#if defined(__linux__) || defined(__APPLE__) || defined(__MINGW32__)
 #define DARK_SDL_HOST 1
+#endif
+
+#if defined(__MINGW32__)
+#include <SDL2/SDL.h>
+#include <win_host.h>
 #endif
 
 #if defined(__ANDROID__)
@@ -70,6 +76,8 @@ static BOOL PlatformExecutablePath(char *path, size_t capacity)
       std::strcpy(path, resolved);
    }
    return TRUE;
+#elif defined(__MINGW32__)
+   return dark_win_executable_path(path, capacity) ? TRUE : FALSE;
 #else
    const ssize_t length = readlink("/proc/self/exe", path, capacity - 1);
    if (length <= 0 || (size_t)length >= capacity)
@@ -318,6 +326,16 @@ BOOL PlatformGetMemoryStatus(sPlatformMemoryStatus *status)
       available > UINT32_MAX ? UINT32_MAX : (uint32)available;
    status->load_percent = total ? (uint32)(100 - available * 100 / total) : 0;
    return TRUE;
+#elif defined(__MINGW32__)
+   unsigned long long total = 0, available = 0;
+   if (!dark_win_memory(&total, &available) || !total)
+      return FALSE;
+   status->total_physical_bytes =
+      total > UINT32_MAX ? UINT32_MAX : (uint32)total;
+   status->available_physical_bytes =
+      available > UINT32_MAX ? UINT32_MAX : (uint32)available;
+   status->load_percent = (uint32)(100 - available * 100 / total);
+   return TRUE;
 #else
    return FALSE;
 #endif
@@ -347,8 +365,8 @@ void PlatformShowError(const char *title, const char *message)
                        resolvedTitle, resolvedMessage);
 #endif
    std::fprintf(stderr, "%s: %s\n", resolvedTitle, resolvedMessage);
-#if defined(__APPLE__)
-   // An app launched from Finder has no visible stderr.
+#if defined(__APPLE__) || defined(__MINGW32__)
+   // An app launched from Finder (or Explorer) has no visible stderr.
    if (!isatty(STDERR_FILENO))
       SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, resolvedTitle,
                                resolvedMessage, SDL_GetKeyboardFocus());
@@ -383,7 +401,7 @@ size_t PlatformAllocationSize(void *allocation)
 {
 #if defined(__APPLE__)
    return allocation ? malloc_size(allocation) : 0;
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__MINGW32__)
    return allocation ? malloc_usable_size(allocation) : 0;
 #else
    return 0;
@@ -420,7 +438,7 @@ static void PlatformDiagnosticTimestamp(char *buffer, size_t size,
    const system_clock::time_point now = system_clock::now();
    const std::time_t value = system_clock::to_time_t(now);
    struct tm local = {};
-#if defined(_WIN32)
+#if defined(DARK_WIN32)
    localtime_s(&local, &value);
 #else
    localtime_r(&value, &local);
@@ -452,7 +470,7 @@ static unsigned long long PlatformDiagnosticProcessId(void)
 void PlatformDiagnosticsLogStack(const char *severity, const char *subsystem,
                                  int skip_frames)
 {
-#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__) || defined(__MINGW32__)
    void *frames[24] = {};
    const int count = backtrace(frames,(int)(sizeof(frames) / sizeof(frames[0])));
    char message[1024];
@@ -621,8 +639,14 @@ void PlatformRelaunchPending(void)
       unsetenv("THIEF_TEST_SCRIPT_AFTER_RELAUNCH");
    }
    fflush(nullptr);
+#if defined(__MINGW32__)
+   // (Windows has no exec: a new process, then this one ends)
+   dark_win_spawn_detached(argv.data(), (int)argv.size() - 1);
+   std::_Exit(0);
+#else
    // (the descriptors the engine opened closed with it; the log's kept)
    execv(argv[0], argv.data());
+#endif
 #endif
 }
 
@@ -746,6 +770,15 @@ std::string ResolveNativePath(const char *path, bool *exists)
       *exists = false;
    if (text.empty())
       return text;
+#if defined(__MINGW32__)
+   // (Windows' file system is case-insensitive already: the path as it is)
+   if (exists)
+   {
+      std::error_code error;
+      *exists = std::filesystem::exists(std::filesystem::path(text), error);
+   }
+   return text;
+#endif
 
    const std::filesystem::path input(text);
 
@@ -855,6 +888,13 @@ BOOL PlatformResolvePath(const char *path, char *resolved, int capacity)
 EXTERN_C FILE *PlatformFopen(const char *path, const char *mode)
 {
    const std::string native = ResolveNativePath(path, nullptr);
+#if defined(__MINGW32__)
+   // (binary unless asked otherwise: Windows' text mode rewrites line ends)
+   std::string binaryMode = mode ? mode : "r";
+   if (binaryMode.find_first_of("bt") == std::string::npos)
+      binaryMode += 'b';
+   mode = binaryMode.c_str();
+#endif
    FILE *file = std::fopen(native.c_str(), mode);
    if (file && mode && std::strpbrk(mode, "wax"))
       ClearPathCaches();
@@ -864,6 +904,10 @@ EXTERN_C FILE *PlatformFopen(const char *path, const char *mode)
 EXTERN_C int PlatformOpen(const char *path, int flags, ...)
 {
    const std::string native = ResolveNativePath(path, nullptr);
+#if defined(__MINGW32__)
+   if ((flags & _O_TEXT) == 0)
+      flags |= _O_BINARY;
+#endif
    if ((flags & O_CREAT) == 0)
       return open(native.c_str(), flags);
    va_list arguments;

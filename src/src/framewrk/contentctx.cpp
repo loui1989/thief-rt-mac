@@ -1,4 +1,4 @@
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #include <win32_platform.h>
 #endif
 
@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #include <direct.h>
 #else
 #include <sys/stat.h>
@@ -51,7 +51,7 @@ static const char* kContentPathVariables[5] = {
 
 static char* NextToken(char* text, const char* delimiters, char** context)
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
    return strtok_s(text, delimiters, context);
 #else
    return strtok_r(text, delimiters, context);
@@ -104,7 +104,7 @@ static void JoinPath(char* output, int size, const char* root, const char* leaf)
    else
    {
       rootLen = root ? strlen(root) : 0;
-#ifdef _WIN32
+#ifdef DARK_WIN32
       const char separator = '\\';
 #else
       const char separator = '/';
@@ -114,7 +114,7 @@ static void JoinPath(char* output, int size, const char* root, const char* leaf)
          append(separator == '\\' ? "\\" : "/");
       append(leaf);
    }
-#ifndef _WIN32
+#ifndef DARK_WIN32
    for (char* character = output; *character; ++character)
       if (*character == '\\')
          *character = '/';
@@ -123,7 +123,7 @@ static void JoinPath(char* output, int size, const char* root, const char* leaf)
 
 static BOOL DirectoryExists(const char* path)
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
    DWORD attributes = GetFileAttributesA(path);
    return attributes != INVALID_FILE_ATTRIBUTES &&
           (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -172,7 +172,7 @@ static void AddPath(char* list, int size, const char* path)
    }
 }
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
 // install.cfg written by a Windows installer (Steam's Thief Gold, for one)
 // names C:\... directories. Map such a path into the installation actually
 // being run: strip the configured install_path prefix if it matches,
@@ -229,7 +229,7 @@ static void AddExpandedList(char* output, int outputSize, const char* list,
       char suffixed[DARK_CONTENT_MAX_PATH];
       Trim(token);
       JoinPath(absolute, sizeof(absolute), gBasePath, token);
-#ifndef _WIN32
+#ifndef DARK_WIN32
       if (!DirectoryExists(absolute))
          RemapWindowsPath(token, absolute, sizeof(absolute));
 #endif
@@ -263,7 +263,7 @@ static void AddLastExpandedPath(char* output, int outputSize, const char* list,
       char suffixed[DARK_CONTENT_MAX_PATH];
       Trim(token);
       JoinPath(absolute, sizeof(absolute), gBasePath, token);
-#ifndef _WIN32
+#ifndef DARK_WIN32
       if (!DirectoryExists(absolute))
          RemapWindowsPath(token, absolute, sizeof(absolute));
 #endif
@@ -532,7 +532,7 @@ static void CreateDirectories(const char* path)
    char* p;
    strncpy(partial, path, sizeof(partial));
    partial[sizeof(partial) - 1] = '\0';
-#ifdef _WIN32
+#ifdef DARK_WIN32
    for (p = partial + 3; *p; ++p)
       if (*p == '\\' || *p == '/')
       {
@@ -582,7 +582,7 @@ static void BuildProfileSavePath(char* output, int size, const char* root,
            sizeof(component));
    component[sizeof(component) - 1] = '\0';
    SanitizeComponent(component);
-#ifdef _WIN32
+#ifdef DARK_WIN32
    _snprintf(output, size,
              "%s\\DarkEngineRestored\\Profiles\\%s\\%s\\saves",
              root, gProfile, component);
@@ -598,7 +598,7 @@ static void ConfigureSavePath(int argc, const char* argv[],
                               const char* fmName, BOOL vanilla)
 {
    char userRoot[DARK_CONTENT_MAX_PATH] = "";
-#ifndef _WIN32
+#ifndef DARK_WIN32
    char localPath[DARK_CONTENT_MAX_PATH];
    char userPath[DARK_CONTENT_MAX_PATH] = "";
 #endif
@@ -616,7 +616,7 @@ static void ConfigureSavePath(int argc, const char* argv[],
       return;
    }
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
    if (!GetEnvironmentVariableA("LOCALAPPDATA", userRoot, sizeof(userRoot)))
       GetEnvironmentVariableA("APPDATA", userRoot, sizeof(userRoot));
    if (userRoot[0])
@@ -719,7 +719,7 @@ static void RestoreSourcePaths(void)
 
 static void SetSelectionEnvironment(const char* mode, const char* fmName)
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
    _putenv_s("DARK_CONTENT_MODE", mode ? mode : "configured");
    _putenv_s("DARK_FM_NAME", fmName ? fmName : "");
    _putenv_s("DARK_CONTENT_PICKER", "");
@@ -769,7 +769,7 @@ void DarkContentConfigureProfile(void)
       strncpy(gProfile, detected, sizeof(gProfile));
       gProfile[sizeof(gProfile) - 1] = '\0';
    }
-#ifndef _WIN32
+#ifndef DARK_WIN32
    // The OSM compatibility bridge selects the original game's service
    // vtable layout from this environment value. Windows publishes it in the
    // pre-engine launcher; Linux detects the profile here and must publish the
@@ -878,7 +878,7 @@ void DarkContentConfigure(int argc, const char* argv[])
 
    // (for the resource manager: a texture the mission ships again at low
    // resolution, where an HD pack has it, comes from the pack -- resman.cpp)
-#ifdef _WIN32
+#ifdef DARK_WIN32
    _putenv_s("DARK_FM_PATH", gFMPath);
 #else
    if (gFMPath[0])

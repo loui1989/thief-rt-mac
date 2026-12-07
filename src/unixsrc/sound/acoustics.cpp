@@ -43,6 +43,8 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#elif defined(__MINGW32__)
+#include <win_host.h>
 #endif
 
 // (SDK headers end with "#pragma pack()", back to the engine's packing)
@@ -104,6 +106,15 @@ struct Phonon
          candidates.push_back(e + "/../Frameworks/" + file);
          candidates.push_back(e + "/../Resources/rt/bin/" + file);
          candidates.push_back(e + "/../../../rt/bin/" + file);
+      }
+#elif defined(__MINGW32__)
+      const char *file = "phonon.dll";
+      char exe[PATH_MAX];
+      if (dark_win_executable_path(exe, sizeof(exe))) {
+         std::string e(exe);
+         e = e.substr(0, e.rfind('/'));
+         candidates.push_back(e + "/" + file);
+         candidates.push_back(e + "/rt/bin/" + file);
       }
 #else
       const char *file = "libphonon.so";

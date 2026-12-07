@@ -51,7 +51,7 @@
 #define CDECL
 #endif
 
-#if !defined(_WIN32)
+#if !defined(DARK_WIN32)
 #ifndef __cdecl
 #define __cdecl
 #endif
@@ -335,7 +335,7 @@ typedef struct  _GUID
     #define BASED_CODE
 #endif
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
     #define __based(a)
     #define __segname(a)
     #define __export
@@ -350,7 +350,7 @@ typedef struct  _GUID
     #define EXTERN      extern
 #endif
 
-#if defined(_WIN32)
+#if defined(DARK_WIN32)
     #define LGAPI   __stdcall
     #define LGDATA
 #else
@@ -360,7 +360,7 @@ typedef struct  _GUID
 
 // Export/Import qualifiers, used for further macro building
 
-#if defined(_WIN32) && defined(_WINDLL)
+#if defined(DARK_WIN32) && defined(_WINDLL)
     #define __LGIMPORT __declspec(dllimport)
     #define __LGEXPORT __declspec(dllexport)
 #else

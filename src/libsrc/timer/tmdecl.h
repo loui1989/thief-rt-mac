@@ -35,7 +35,7 @@ typedef void (*pfv)();
 extern volatile long tm_millisec;
 extern volatile fix tm_fix;
 
-#if !defined(_WIN32) && !defined(__linux__) && !defined(__APPLE__)
+#if !defined(DARK_WIN32) && !defined(__linux__) && !defined(__APPLE__) && !defined(__MINGW32__)
 #define tm_get_millisec() (tm_millisec)
 #define tm_get_millisec_unrecorded() (tm_millisec)
 #define tm_get_fix() (tm_fix)

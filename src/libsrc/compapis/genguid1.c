@@ -12,7 +12,7 @@
 
 #include <lg.h>
 #include <comtools.h>
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #include <initguid.h>
 #else
 #undef DEFINE_GUID
@@ -22,7 +22,7 @@
       { l, w1, w2, { b1, b2, b3, b4, b5, b6, b7, b8 } }
 #endif
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
 #define DEFINE_OLEGUID(name, l, w1, w2) \
     DEFINE_GUID(name, l, w1, w2, 0xC0,0,0,0,0,0,0,0x46)
 
@@ -90,7 +90,7 @@ DEFINE_OLEGUID(IID_IExternalConnection, 0x00000019L, 0, 0);
 #include <thrmguid.h>
 #include <cachguid.h>
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
 // Windows providers:
 #include <wappguid.h>
 #include <wnshguid.h>

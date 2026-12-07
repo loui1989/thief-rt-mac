@@ -2,8 +2,16 @@ cmake_minimum_required(VERSION 3.20)
 project(DarkEnginePortability LANGUAGES C CXX)
 
 set(DARK_SDL_PLATFORM OFF)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID OR APPLE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID OR APPLE OR MINGW)
   set(DARK_SDL_PLATFORM ON)
+endif()
+# The original Visual Studio build (winsrc: DirectDraw, Win32 windows). A MinGW
+# build is the SDL one, as on Linux and macOS (the engine's DARK_WIN32 code is
+# the Visual Studio build's alone).
+set(DARK_LEGACY_WIN32 OFF)
+if(WIN32 AND NOT MINGW)
+  set(DARK_LEGACY_WIN32 ON)
+  add_compile_definitions(DARK_WIN32)
 endif()
 
 if(DARK_SDL_PLATFORM)
@@ -73,7 +81,7 @@ if(DARK_SDL_PLATFORM)
   else()
     find_package(OpenGL REQUIRED)
   endif()
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE OR MINGW)
     find_package(PNG REQUIRED)
     find_package(SDL2 REQUIRED)
     # Sources include <SDL2/SDL.h>. Distribution packages install SDL into a
@@ -115,8 +123,14 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(MINGW)
+  # (MinGW hides POSIX names -- O_RDONLY, M_PI -- from strict ISO C)
+  set(CMAKE_C_EXTENSIONS ON)
+  set(CMAKE_CXX_EXTENSIONS ON)
+  add_compile_definitions(_POSIX_THREAD_SAFE_FUNCTIONS=200112L _USE_MATH_DEFINES)
+endif()
 
-if(WIN32)
+if(DARK_LEGACY_WIN32)
   set(DARK_PLATFORM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/winsrc/platform")
   set(DARK_PLATFORM_SOURCE "${DARK_PLATFORM_ROOT}/platform_services.cpp")
 else()
@@ -133,8 +147,15 @@ target_include_directories(dark_platform PUBLIC
   libsrc/cpptools
   ${DARK_PLATFORM_ROOT}
 )
-if(NOT WIN32)
+if(NOT DARK_LEGACY_WIN32)
   target_link_libraries(dark_platform PUBLIC ${CMAKE_DL_LIBS})
+  if(MINGW)
+    # POSIX calls the engine makes (unixsrc/platform/win32), dlopen (MSYS2's
+    # dlfcn), and the Windows libraries behind them
+    target_sources(dark_platform PRIVATE unixsrc/platform/win32/win_posix.c)
+    target_include_directories(dark_platform PUBLIC unixsrc/platform/win32)
+    target_link_libraries(dark_platform PUBLIC dl psapi dbghelp shlwapi shell32 ole32 winmm)
+  endif()
   if(DARK_SDL_PLATFORM)
     target_link_libraries(dark_platform PUBLIC SDL2::SDL2)
   endif()
@@ -271,6 +292,11 @@ if(DARK_BUILD_ENGINE)
 
   add_library(dark_engine_config INTERFACE)
   target_include_directories(dark_engine_config INTERFACE ${dark_include_dirs})
+  if(MINGW)
+    # POSIX headers MinGW lacks (alloca.h, fnmatch.h, sys/wait.h, ...)
+    target_include_directories(dark_engine_config INTERFACE
+      "${CMAKE_CURRENT_SOURCE_DIR}/unixsrc/platform/win32")
+  endif()
 
   # The RTGL1 path tracer (macOS, Metal): DARK_RTGL1_INCLUDE names the folder
   # that holds RTGL1/RTGL1.h. The library itself is loaded at run time.
@@ -278,7 +304,7 @@ if(DARK_BUILD_ENGINE)
   # (DARK_RT_ANY_PLATFORM: the same build elsewhere -- Linux -- to test the
   # macOS binary's OpenGL renderer, the ray tracer compiled in but not run)
   option(DARK_RT_ANY_PLATFORM "Compile the ray tracer in off macOS (testing)" OFF)
-  if((APPLE OR DARK_RT_ANY_PLATFORM) AND DARK_RTGL1_INCLUDE AND EXISTS "${DARK_RTGL1_INCLUDE}/RTGL1/RTGL1.h")
+  if((APPLE OR MINGW OR DARK_RT_ANY_PLATFORM) AND DARK_RTGL1_INCLUDE AND EXISTS "${DARK_RTGL1_INCLUDE}/RTGL1/RTGL1.h")
     set(DARK_RT ON)
     target_compile_definitions(dark_engine_config INTERFACE DARK_RT=1)
     message(STATUS "Ray tracing renderer: RTGL1 (${DARK_RTGL1_INCLUDE})")
@@ -333,15 +359,15 @@ if(DARK_BUILD_ENGINE)
   foreach(library IN LISTS dark_library_projects)
     set(project_file "${CMAKE_CURRENT_SOURCE_DIR}/libsrc/${library}/${library}.vcxproj")
     dark_sources_from_vcxproj(library_sources "${project_file}")
-    if(library STREQUAL "appcore" AND NOT WIN32)
+    if(library STREQUAL "appcore" AND NOT DARK_LEGACY_WIN32)
       list(FILTER library_sources EXCLUDE REGEX "/dappcore\\.cpp$")
     endif()
-    if(library STREQUAL "dev2d" AND NOT WIN32)
+    if(library STREQUAL "dev2d" AND NOT DARK_LEGACY_WIN32)
       # Hardware-specific DOS/VGA device tables.  The portable CPU canvas
       # remains; these backends cannot run on a protected-mode host.
       list(FILTER library_sources EXCLUDE REGEX "/(fl8dtab|svgainit|vesac|vgadtab|vsadtab|w32dtab)\\.c$")
     endif()
-    if(library STREQUAL "g2" AND NOT WIN32)
+    if(library STREQUAL "g2" AND NOT DARK_LEGACY_WIN32)
       # These wrappers patch constants embedded in the retired x86 rasterizer
       # assembly and have no native implementation to call on Linux.
       list(FILTER library_sources EXCLUDE REGEX "/(f16fl8ll|fl8fl8ll|svgainit)\\.c$")
@@ -360,7 +386,7 @@ if(DARK_BUILD_ENGINE)
   endforeach()
 
   target_link_libraries(dark_cpptools PUBLIC dark_platform)
-  if(NOT WIN32)
+  if(NOT DARK_LEGACY_WIN32)
     target_sources(dark_cpptools PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/unixsrc/cpptools/filesystem.cpp"
     )
@@ -371,7 +397,7 @@ if(DARK_BUILD_ENGINE)
   target_link_libraries(dark_namedres PUBLIC dark_compression)
   # BC1-BC5 and BC7 decoding for DX10 DDS textures (Thief Gold Remastered's)
   target_include_directories(dark_namedres PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/bcdec")
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE OR MINGW)
     target_link_libraries(dark_namedres PUBLIC PNG::PNG)
   elseif(ANDROID)
     target_include_directories(dark_namedres PRIVATE
@@ -484,6 +510,8 @@ if(DARK_BUILD_ENGINE)
       target_include_directories(dark_lua PUBLIC "${DARK_LUA_SOURCE}")
       if(APPLE)
         target_compile_definitions(dark_lua PRIVATE LUA_USE_MACOSX)
+      elseif(MINGW)
+        # (Lua's plain C build: no dlopen or POSIX extras on Windows)
       else()
         target_compile_definitions(dark_lua PRIVATE LUA_USE_LINUX)
       endif()

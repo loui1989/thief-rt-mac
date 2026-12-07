@@ -30,7 +30,7 @@ bool dir_exists(char *path)
    endslash=path[strlen(path)-1];
    if (is_slash(endslash))
       path[strlen(path)-1]='\0';
-#ifndef _WIN32
+#ifndef DARK_WIN32
    {
       char resolved[_MAX_PATH];
       PlatformResolvePath(path, resolved, sizeof(resolved));

@@ -11,6 +11,8 @@
 // point exported directly by OpenGL.framework.
 #define GL_SILENCE_DEPRECATION 1
 #include <OpenGL/gl3.h>
+#elif defined(__MINGW32__)
+#include "gl_win32.h"
 #else
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -312,7 +314,11 @@ void window_drawable_size(int &w, int &h)
    w = g_clientWidth; h = g_clientHeight;
    if (!g_window) return;
 #ifdef DARK_RT
+#ifdef __APPLE__
    if (g_rt) { darkrt::ApplyOutputSize(); SDL_Metal_GetDrawableSize(g_window, &w, &h); return; }
+#else
+   if (g_rt) { darkrt::ApplyOutputSize(); SDL_GetWindowSizeInPixels(g_window, &w, &h); return; }
+#endif
 #endif
    SDL_GL_GetDrawableSize(g_window, &w, &h);
 }
@@ -2629,7 +2635,11 @@ bool DarkRenderOpen(int width, int height, const char *title)
    if (darkrt::Wanted()) {
       g_window = SDL_CreateWindow(title ? title : "Dark Engine",
          SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
+#ifdef __APPLE__
          SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+#else
+         SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);   // (RTGL1 makes its Vulkan surface)
+#endif
       test_window_size();
       if (g_window && darkrt::Open(g_window)) {
          g_rt = true;
@@ -2644,7 +2654,7 @@ bool DarkRenderOpen(int width, int height, const char *title)
       g_invisibleCursor = SDL_CreateCursor(blank, blank, 8, 8, 0, 0);
       if (g_invisibleCursor) SDL_SetCursor(g_invisibleCursor);
       SDL_ShowCursor(SDL_DISABLE);
-      fprintf(stderr, "macOS video backend: SDL/%s, RTGL1 path tracer\n",
+      fprintf(stderr, "Video backend: SDL/%s, RTGL1 path tracer\n",
          SDL_GetCurrentVideoDriver());
       g_width = g_clientWidth = width; g_height = g_clientHeight = height;
       SDL_GetWindowSize(g_window, &g_clientWidth, &g_clientHeight);
@@ -2665,6 +2675,12 @@ bool DarkRenderOpen(int width, int height, const char *title)
       DarkRenderClose(); return false;
    }
    SDL_GL_MakeCurrent(g_window, g_context);
+#if defined(__MINGW32__)
+   if (!dark_gl_load()) {
+      fprintf(stderr, "OpenGL: the driver lacks OpenGL 3.3\n");
+      DarkRenderClose(); return false;
+   }
+#endif
    // Loading panels force a present for small progress-dial updates.  Do not
    // serialize hundreds of those updates to WSLg's compositor refresh.  The
    // hardware scene enables vsync when gameplay begins.
@@ -2678,7 +2694,8 @@ bool DarkRenderOpen(int width, int height, const char *title)
    fprintf(stderr, "macOS video backend: SDL/%s, %s\n", SDL_GetCurrentVideoDriver(),
       reinterpret_cast<const char *>(glGetString(GL_RENDERER)));
 #else
-   fprintf(stderr, "Linux video backend: SDL/%s\n", SDL_GetCurrentVideoDriver());
+   fprintf(stderr, "Video backend: SDL/%s, %s\n", SDL_GetCurrentVideoDriver(),
+      reinterpret_cast<const char *>(glGetString(GL_RENDERER)));
 #endif
    g_width = g_clientWidth = width; g_height = g_clientHeight = height;
    g_quit = false; g_resizePending = false;

@@ -65,7 +65,7 @@ private:
 
 class cFileSpec;
 
-#if defined(_WIN32)
+#if defined(DARK_WIN32)
 #define FSKDEFFILSYS kNTFSFileSystem
 #elif defined(_WINDOWS)
 #define FSKDEFFILSYS kFATFileSystem

@@ -70,7 +70,7 @@
 // include big Windows headers
 //
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
 #define __based(a)
 #define __segname(a)
 #endif
@@ -120,7 +120,7 @@ typedef struct _GUID CLSID;
 #endif // !__cplusplus
 #endif // !__IID_DEFINED__
 
-#if defined( _WIN32 ) && !defined( _NO_COM )
+#if defined( DARK_WIN32 ) && !defined( _NO_COM )
 #ifndef __STRUCT__
 #define __STRUCT__ struct
 #endif

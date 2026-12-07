@@ -42,7 +42,7 @@
     <ClCompile>
       <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)winsrc;$(MSBuildThisFileDirectory)winsrc\appcore;$(MSBuildThisFileDirectory)winsrc\editor;$(MSBuildThisFileDirectory)winsrc\lg;$(MSBuildThisFileDirectory)winsrc\lgalloc;$(MSBuildThisFileDirectory)winsrc\platform;$(MSBuildThisFileDirectory)winsrc\sound;$(MSBuildThisFileDirectory)3rdparty\blast;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <StructMemberAlignment>1Byte</StructMemberAlignment>
-      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>DARK_WIN32;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PreprocessorDefinitions Condition="'$(EnableSquirrel)' == 'true'">DARK_ENABLE_SQUIRREL=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <!-- The renderer uses C99 array designators for sparse dispatch tables.
            MSVC's legacy C mode accepts the syntax but initializes entries

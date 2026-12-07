@@ -6,7 +6,7 @@
 #include <resbastm.h>
 #include <restruecolor.h>
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #pragma pack(push, 8)
 #include <objbase.h>
 #include <wincodec.h>
@@ -21,14 +21,14 @@
 #include <cstring>
 #include <limits>
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "windowscodecs.lib")
 #endif
 
 namespace
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
 template <class T>
 void ReleaseInterface(T*& value)
 {
@@ -78,7 +78,7 @@ static grs_bitmap* ResPngReadImageImpl(IStoreStream* pStream,
    if (streamSize <= 0)
       return nullptr;
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
    const bool uninitialize = comResult == S_OK || comResult == S_FALSE;
    if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE)

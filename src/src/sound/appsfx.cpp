@@ -47,7 +47,7 @@
 
 #include <objmedia.h>
 #include <physapi.h>
-#ifndef _WIN32
+#ifndef DARK_WIN32
 #include <acoustics.h>   // traced sound (Steam Audio)
 #endif
 
@@ -701,7 +701,7 @@ static void _sfx_cleanup_fx(_sfx *fx, BOOL make_callback)
 
    fx->type=SFX_NONE;
    fx->pSnd=NULL;
-#ifndef _WIN32
+#ifndef DARK_WIN32
    Acoustics_SourceStop(_sfx_get_hnd_from_ptr(fx));
 #endif
 
@@ -1251,7 +1251,7 @@ static BOOL _sfx_update(_sfx *fx, BOOL init, ulong cur_time)
       change = TRUE;
    }
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
    // traced sound: walls between the sound's real place and the listener take its highs
    // (as round a corner). Where it really is: as the propagation found it, or for a sound
    // that goes the straight way, where it plays.
@@ -1391,7 +1391,7 @@ void SFX_Frame(mxs_vector *pos, mxs_angvec *ang)
       if (room_type==-1)
          room_type=kREVERB_Generic; // well, who knows
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
       // traced sound: the reverb of the place itself, from its walls -- but under water,
       // and in the designers' unreal rooms (drugged, dizzy, psychotic), theirs
       {
@@ -1455,7 +1455,7 @@ void SFX_Frame(mxs_vector *pos, mxs_angvec *ang)
       }
    }
    
-#ifndef _WIN32
+#ifndef DARK_WIN32
    // traced sound: where the listener is, for the next trace (only while the game runs)
    OpenALCheckHeadphones();   // (AirPods connected or taken out)
    if (IsSimTimePassing())

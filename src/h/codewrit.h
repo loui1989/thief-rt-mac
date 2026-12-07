@@ -3,7 +3,7 @@
 #include <types.h>
 
 /* Modern platforms do not require the engine to rewrite executable pages. */
-#ifdef _WIN32
+#ifdef DARK_WIN32
 EXTERN BOOL LGAPI MakeAllCodeWritable(void);
 EXTERN BOOL LGAPI MakeFunctionWritable(void *function, unsigned size);
 #else

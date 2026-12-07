@@ -449,7 +449,7 @@ void clip2d_intersect(fix x, fix *dx, fix *dy, fix x1, fix y1, fix x2, fix y2, f
    }
 
    *dx = x;
-#ifdef _WIN32
+#ifdef DARK_WIN32
    *dy = (fix)(y1 + (double)(y2-y1) * (x-x1) / (x2-x1));
 #else
    *dy = y1 + fix_mul_div(y2-y1, x-x1, x2-x1);
@@ -693,7 +693,7 @@ int portclip_clip_polygon(int n, r3s_phandle *p, r3s_phandle **q, ClipData *c)
             }
             if (c_and) return 0;
 #ifdef DBG_ON
-#ifndef _WIN32 // allow for floating pt slop
+#ifndef DARK_WIN32 // allow for floating pt slop
             if (c_or & i)        // did we clip it ok?
                Error(1, "portclip_clip_poly: clip %x failed\n", i);
             if (c_or & (i - 1))  // did we screw up old clipping?

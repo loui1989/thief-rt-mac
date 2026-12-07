@@ -5,7 +5,7 @@
 #ifndef _TMINIT_H
 #define _TMINIT_H
 
-#if defined(_WIN32)
+#if defined(DARK_WIN32)
 
 #define tm_init tm_init_win32
 #define tm_close tm_close_win32

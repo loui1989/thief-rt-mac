@@ -95,7 +95,7 @@ inline BOOL IsPathSimpleComponent(const char *p)
 //
 inline BOOL IsFullPath(const char *p)
     {
-#ifndef _WIN32
+#ifndef DARK_WIN32
     return p && *p == '/';
 #else
     // Check for start of domain or x:\...
@@ -116,7 +116,7 @@ inline BOOL IsFullPath(const char *p)
 //
 inline BOOL IsRelativePath(const char *p)
     {
-#ifndef _WIN32
+#ifndef DARK_WIN32
     return !p || *p != '/';
 #else
     return (!*p || (!_IsSlash(*p) && *(p+1) != ':'));
@@ -128,7 +128,7 @@ inline BOOL IsRelativePath(const char *p)
 //
 inline BOOL IsDriveRelativePath(const char *p)
     {
-#ifndef _WIN32
+#ifndef DARK_WIN32
     return IsRelativePath(p);
 #else
     if (!*p)

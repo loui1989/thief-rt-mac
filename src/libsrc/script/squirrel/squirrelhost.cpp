@@ -1,4 +1,4 @@
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #include <win32_platform.h>
 #endif
 
@@ -281,7 +281,7 @@ static bool ReadFile(const char* path, std::string& data)
    FILE* file = fopen(path, "rb");
    if (!file)
       return false;
-#ifdef _WIN32
+#ifdef DARK_WIN32
    const int seekEnd = _fseeki64(file,0,SEEK_END);
    const __int64 size = seekEnd == 0 ? _ftelli64(file) : -1;
    const int seekStart = size >= 0 ? _fseeki64(file,0,SEEK_SET) : -1;

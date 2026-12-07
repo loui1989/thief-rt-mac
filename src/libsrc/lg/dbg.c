@@ -996,7 +996,7 @@ static bool exiting = FALSE;
 	if ((reportType == DBG_ERROR) && !exiting)
 		{
 		exiting = TRUE;
-        #ifdef _WIN32
+        #ifdef DARK_WIN32
       g_fQuietAssert = FALSE;
 		_CriticalMsg(buff, NULL, 0);
         #endif

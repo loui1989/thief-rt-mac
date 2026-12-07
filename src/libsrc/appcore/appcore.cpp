@@ -140,7 +140,7 @@ int LGAPI _AppMain(int argc, const char *argv[])
     int mainRetVal = AppMain(argc, argv);
     ANDROID_STARTUP_TRACE("AppMain returned");
     g_fReturnedFromMain = TRUE;
-#if !defined(_WIN32)
+#if !defined(DARK_WIN32)
     // see AppOnExit: shut down before exit() runs library destructors
     AppOnExit();
 #endif

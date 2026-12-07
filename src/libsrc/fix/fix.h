@@ -225,7 +225,7 @@ static __inline fix fix_mul_div_fast (fix m0, fix m1, fix d)
 extern fix fix_mul_div_safe (fix m0, fix m1, fix d);
 
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
 #define fix_div fix_div_fast
 #define fix_mul_div fix_mul_div_fast
 #else

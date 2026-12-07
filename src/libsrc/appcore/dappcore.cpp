@@ -5,7 +5,7 @@
 // $Revision: 1.2 $
 //
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
 #include <lg.h>
 #include <comtools.h>
 #include <comconn.h>

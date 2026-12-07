@@ -118,7 +118,7 @@
 #include "lg.h"
 #include "rnd.h"
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #include <recapi.h>
 #include <appagg.h>
 #endif
@@ -131,7 +131,7 @@
 // RndSeed() seeds a random stream
 void RndSeed(RndStream *prs, ulong seed)
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
    IRecorder * pRecorder = AppGetObj(IRecorder);
    RecStreamAddOrExtract(pRecorder, &seed, sizeof(ulong), "RndSeed");
    SafeRelease(pRecorder);

@@ -129,7 +129,7 @@ bool LoadSndFile(sSndFileApi *api)
    if (!attempted)
    {
       const char *names[] = {
-#ifdef _WIN32
+#ifdef DARK_WIN32
          "libsndfile-1.dll", "sndfile.dll"
 #elif defined(__APPLE__)
          "@executable_path/../Frameworks/libsndfile.1.dylib",

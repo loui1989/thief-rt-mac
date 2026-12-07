@@ -25,7 +25,7 @@
 
 void dispdev_ubitmap(grs_bitmap *bm, int x, int y)
 {
-#ifdef _WIN32
+#ifdef DARK_WIN32
    // @Note (toml 12-13-96): this is costly, but for now is isolated
    // to DD in a window so it's probably okay.  Performance sensitive
    // clients can/should circumvent this function, or we need a

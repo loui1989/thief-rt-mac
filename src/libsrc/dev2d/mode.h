@@ -120,7 +120,7 @@ enum {
 #define NO_CLEAR_LINEAR 2
 #define CLEAR_LINEAR    (MODE_CLEAR_BIT | MODE_LINEAR_BIT)
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #define MODE_WINDOWED      0x000000004
 #define MODE_FULLSCREEN    0x000000008
 #else

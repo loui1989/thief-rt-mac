@@ -1,9 +1,9 @@
-// The RTGL1 path tracer as a Dark Engine renderer (macOS, Metal).
+// The RTGL1 path tracer as a Dark Engine renderer (macOS: Metal; Windows: Vulkan).
 //
-// RTGL1 -- the Metal build from the Doom 64 RT / Raze RT Mac ports -- is
-// loaded at run time from <rt folder>/bin/libRTGL1.dylib. The rt folder is
-// $THIEF_RT_DIR, else "rt" next to the app bundle, else "rt" in the working
-// directory.
+// RTGL1 -- the Metal build from the Doom 64 RT / Raze RT Mac ports, or its
+// Vulkan build on Windows -- is loaded at run time from <rt folder>/bin/
+// libRTGL1.dylib (RTGL1.dll). The rt folder is $THIEF_RT_DIR, else "rt" next
+// to the app bundle (the .exe), else "rt" in the working directory.
 //
 // What is drawn, per frame:
 //   * the world representation: every cell polygon of the mission, with its
@@ -21,7 +21,9 @@
 //   THIEF_RT=1            use the ray tracer (run.sh sets it)
 //   THIEF_RT_UPSCALE      0 off (render scale), 1 quality, 2 balanced,
 //                         3 performance (default), 4 ultra performance,
-//                         5 custom render scale  (MetalFX)
+//                         5 custom render scale  (MetalFX; on Windows DLSS or FSR 2)
+//   THIEF_RT_UPSCALER     Windows: 0 NVIDIA DLSS, 1 AMD FSR 2
+//   THIEF_RT_RR           Windows: 1 DLSS Ray Reconstruction
 //   THIEF_RT_SCALE        render scale for modes 0 and 5 (0.25 .. 1)
 //   THIEF_RT_LIGHT        light brightness multiplier (default 1)
 //   THIEF_RT_SKY          sky brightness (default 1)
@@ -29,9 +31,25 @@
 //   THIEF_RT_FLIP=1       mirror the camera's right vector (diagnostic)
 //   THIEF_RT_DEBUG=1      RTGL1 info messages, per-second statistics
 
-#define RG_USE_SURFACE_METAL
 #pragma pack(push, 8)
+#if defined(__MINGW32__)
+// Windows: RTGL1.h's Windows half wants <windows.h>, which can't sit beside
+// the engine's headers; its POSIX half loads the DLL as well (dlopen: MSYS2's
+// dlfcn). The window's handle comes from win_host.h's SDL helper.
+#include <stdint.h>
+#include <string.h>
+#include <dlfcn.h>
+#pragma push_macro("_WIN32")
+#undef _WIN32
 #include <RTGL1/RTGL1.h>
+#pragma pop_macro("_WIN32")
+#include <win_host.h>
+// (RTGL1.h's RgWin32SurfaceCreateInfo, without <windows.h>'s types)
+struct RgWin32SurfaceCreateInfo { void *hinstance; void *hwnd; };
+#else
+#define RG_USE_SURFACE_METAL
+#include <RTGL1/RTGL1.h>
+#endif
 
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_metal.h>
@@ -153,6 +171,8 @@ struct Settings {
    int moonHeight = 50;       // and how high, degrees over the horizon
    float sun = 1.0f;          // a Thief 2 mission's sunlight (its render parameters), times this (0 off)
    bool mfxDenoise = false;   // MetalFX's denoising upscaler in place of the path tracer's denoiser
+   int upscaler = 0;          // Windows: the upscaler for upscale 1..5: 0 NVIDIA DLSS, 1 AMD FSR 2
+   bool rayRecon = false;     // Windows: DLSS Ray Reconstruction in place of the path tracer's denoiser
    int fog = 2;               // the mission's fog: 0 off, 1 light, 2 as the mission, 3 thick
    int dynres = 60;           // dynamic resolution's target fps, 0 off
    int outputHeight = 1800;   // the frame's height in pixels, 0 = the screen's own (Retina);
@@ -221,6 +241,15 @@ bool g_shipping = false;
 
 std::string settings_path()
 {
+#if defined(__MINGW32__)
+   if (const char *appData = getenv("APPDATA"); appData && *appData) {
+      std::string dir = appData;
+      for (char &c : dir)
+         if (c == '\\')
+            c = '/';
+      return dir + "/Dark Engine Restored/rt_settings.txt";
+   }
+#endif
    const char *home = getenv("HOME");
    if (!home || !*home)
       return "rt_settings.txt";
@@ -338,6 +367,8 @@ void load_settings()
    while (fscanf(f, " %63[a-z_] = %f", key, &value) == 2) {
       const std::string k = key;
       if (k == "upscale") g_cfg.upscale = std::clamp(int(value), 0, 5);
+      else if (k == "upscaler") g_cfg.upscaler = std::clamp(int(value), 0, 1);
+      else if (k == "ray_reconstruction") g_cfg.rayRecon = value != 0;
       else if (k == "scale") g_cfg.scale = std::clamp(value, 0.25f, 1.0f);
       else if (k == "fps") g_cfg.fps = value != 0;
       else if (k == "vsync") g_cfg.vsync = value != 0;
@@ -450,6 +481,7 @@ void save_settings()
            int(g_cfg.lightCull), g_cfg.flicker, g_cfg.ambient, int(g_cfg.smoothModels),
            int(g_cfg.fixturesPass), int(g_cfg.lightFix), g_cfg.response, g_cfg.evMin,
            g_cfg.candidates, int(g_cfg.steadyFaces), int(g_cfg.lightFade), int(g_cfg.bloom), int(g_cfg.rtDetection), g_cfg.reach, g_cfg.outputHeight, int(g_cfg.perfLog), g_cfg.frameCap, g_cfg.fog, int(g_cfg.materials), g_cfg.bump, g_cfg.parallax, int(g_cfg.polish), g_cfg.crevice, g_cfg.fixtureLight);
+   fprintf(f, "upscaler = %d\nray_reconstruction = %d\n", g_cfg.upscaler, int(g_cfg.rayRecon));
    fprintf(f, "window_light = %.2f\n", g_cfg.windowLight);
    fprintf(f, "ambient_follows_light = %.2f\n", g_cfg.ambientFollow);
    fprintf(f, "shadow_cool = %.2f\n", g_cfg.shadowCool);
@@ -1811,6 +1843,43 @@ void flush_lights();
 // 30 frames drawn at most (60 shown), fewer than without it.
 bool frame_gen_on() { return false; }
 
+// Windows: whether the library has DLSS (an NVIDIA RTX GPU, nvngx_dlss.dll
+// beside it) and FSR 2 (ffx_fsr2_x64.dll and its Vulkan backend), asked once
+bool upscaler_available(RgRenderUpscaleTechnique technique)
+{
+   static int s_known[4] = {-1, -1, -1, -1};
+   int &known = s_known[int(technique) & 3];
+   if (known < 0) {
+      const char *why = nullptr;
+      known = rt.rgUtilIsUpscaleTechniqueAvailable &&
+                    rt.rgUtilIsUpscaleTechniqueAvailable(technique, RG_FRAME_GENERATION_MODE_OFF, &why)
+                 ? 1 : 0;
+      fprintf(stderr, "RT: %s %s%s%s\n",
+              technique == RG_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS ? "DLSS" : "FSR 2",
+              known ? "available" : "not available", why ? ": " : "", why ? why : "");
+   }
+   return known == 1;
+}
+
+// the upscaler in use, as the panel says it
+std::string upscale_name()
+{
+   static const char *kModes[] = {"Off", "Quality", "Balanced", "Performance", "Ultra Performance", "Custom"};
+   const int mode = std::clamp(g_cfg.upscale, 0, 5);
+   if (mode == 0)
+      return "Off";
+#if defined(__APPLE__)
+   return std::string("MetalFX ") + kModes[mode];
+#else
+   const bool dlss = g_cfg.upscaler == 0;
+   std::string name = std::string(dlss ? "DLSS " : "FSR 2 ") + kModes[mode];
+   if (g_active && !upscaler_available(dlss ? RG_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS
+                                            : RG_RENDER_UPSCALE_TECHNIQUE_AMD_FSR2))
+      name += " (not available)";
+   return name;
+#endif
+}
+
 bool metalfx_denoiser_available()
 {
    return rt.rgUtilGetSupportedFeatures &&
@@ -1850,7 +1919,11 @@ void start_frame()
    // the size asked for here is the largest; each frame's follows the GPU time.
    // Not with the MetalFX denoiser, which needs a fixed size.
    // (nor with frame generation: the interpolator is made for one size)
+#if defined(__APPLE__)
    const bool dyn = g_cfg.dynres > 0 && !mfxDenoiser && !frame_gen_on();
+#else
+   const bool dyn = false;   // (the Metal backend's alone)
+#endif
    {
       static int s_fps = -1;
       const int fps = dyn ? std::clamp(g_cfg.dynres, 20, 240) : 0;
@@ -1868,6 +1941,24 @@ void start_frame()
    }
    int maxW, maxH;
    render_size(maxW, maxH);
+#if !defined(__APPLE__)
+   if (metalfx) {
+      // Windows: NVIDIA DLSS (with Ray Reconstruction if asked: it denoises as
+      // it scales up, in place of the path tracer's denoiser) or AMD FSR 2,
+      // whichever is chosen and there; FSR 2 if DLSS isn't
+      const bool dlss = g_cfg.upscaler == 0 && upscaler_available(RG_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS);
+      resolution.upscaleTechnique = dlss ? RG_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS
+                                         : RG_RENDER_UPSCALE_TECHNIQUE_AMD_FSR2;
+      resolution.sharpenTechnique = dlss ? RG_RENDER_SHARPEN_TECHNIQUE_NONE : RG_RENDER_SHARPEN_TECHNIQUE_AMD_CAS;
+      if (g_cfg.upscale == 5) {
+         resolution.resolutionMode = RG_RENDER_RESOLUTION_MODE_CUSTOM;
+         resolution.customRenderSize = custom;
+      }
+      resolution.rayReconstruction = dlss && g_cfg.rayRecon ? 1 : 0;
+      resolution.dlssPreset = 0;     // (the DLL's own choice: DLSS 4's transformer on a 310 runtime)
+      resolution.dlssRrPreset = 0;
+   } else
+#endif
    if (metalfx) {
       // on Metal the AMD FSR2 slot is the MetalFX temporal scaler
       resolution.upscaleTechnique = RG_RENDER_UPSCALE_TECHNIQUE_AMD_FSR2;
@@ -4418,6 +4509,13 @@ void upload_world()
 
 namespace { void wd_start(); }   // (the watchdog, below)
 
+// the path tracer's library, in the rt folder
+#if defined(__MINGW32__)
+const char *const kRtglLibrary = "/bin/RTGL1.dll";
+#else
+const char *const kRtglLibrary = "/bin/libRTGL1.dylib";
+#endif
+
 namespace darkrt {
 
 bool Wanted()
@@ -4439,17 +4537,23 @@ bool Wanted()
       candidates.push_back(e + "/../Resources/rt");
       candidates.push_back(e + "/../../../rt");          // next to the .app
    }
+#elif defined(__MINGW32__)
+   char exe[PATH_MAX];
+   if (dark_win_executable_path(exe, sizeof(exe))) {
+      std::string e(exe);
+      candidates.push_back(e.substr(0, e.rfind('/')) + "/rt");   // next to the .exe
+   }
 #endif
    candidates.push_back("rt");
    for (const std::string &c : candidates) {
       struct stat st;
-      if (stat((c + "/bin/libRTGL1.dylib").c_str(), &st) == 0) {
+      if (stat((c + kRtglLibrary).c_str(), &st) == 0) {
          char resolved[PATH_MAX];
          g_rtDir = realpath(c.c_str(), resolved) ? resolved : c;
          return true;
       }
    }
-   fprintf(stderr, "RT: THIEF_RT is set but no rt/bin/libRTGL1.dylib was found; using OpenGL\n");
+   fprintf(stderr, "RT: THIEF_RT is set but no rt%s was found; using OpenGL\n", kRtglLibrary);
    return false;
 }
 
@@ -4489,6 +4593,8 @@ bool Open(SDL_Window *window)
    if (env_float("THIEF_RT_PROFILE", 0) != 0 || g_cfg.perfLog)
       setenv("RTGL1_METAL_PROFILE", "1", 1);
    g_cfg.upscale = std::clamp(int(env_float("THIEF_RT_UPSCALE", float(g_cfg.upscale))), 0, 5);
+   g_cfg.upscaler = std::clamp(int(env_float("THIEF_RT_UPSCALER", float(g_cfg.upscaler))), 0, 1);
+   g_cfg.rayRecon = env_float("THIEF_RT_RR", g_cfg.rayRecon ? 1.0f : 0.0f) != 0;
    g_cfg.scale = std::clamp(env_float("THIEF_RT_SCALE", g_cfg.scale), 0.25f, 1.0f);
    g_cfg.light = env_float("THIEF_RT_LIGHT", g_cfg.light);
    g_cfg.sky = env_float("THIEF_RT_SKY", g_cfg.sky);
@@ -4500,6 +4606,13 @@ bool Open(SDL_Window *window)
    g_ui.hintUntil = -1;
 
    g_sdlWindow = window;
+#if defined(__MINGW32__)
+   RgWin32SurfaceCreateInfo win32{};
+   if (!dark_win_sdl_window(window, &win32.hinstance, &win32.hwnd)) {
+      fprintf(stderr, "RT: no window handle: %s\n", SDL_GetError());
+      return false;
+   }
+#else
    g_metalView = SDL_Metal_CreateView(window);
    if (!g_metalView) {
       fprintf(stderr, "RT: no Metal view: %s\n", SDL_GetError());
@@ -4508,6 +4621,7 @@ bool Open(SDL_Window *window)
    auto metal = RgMetalSurfaceCreateInfo{
       .pLayer = static_cast<const CAMetalLayer *>(SDL_Metal_GetLayer(g_metalView)),
    };
+#endif
    auto info = RgInstanceCreateInfo{
       .sType = RG_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
       .pNext = nullptr,
@@ -4515,8 +4629,13 @@ bool Open(SDL_Window *window)
       .sizeOfRgInterface = sizeof(RgInterface),
       .pAppName = "Thief RT",
       .pAppGUID = "3c9a6f02-8d1b-4b6e-a5f4-7e2d1c0b9a58",
+#if defined(__MINGW32__)
+      .pWin32SurfaceInfo = &win32,
+      .pMetalSurfaceCreateInfo = nullptr,
+#else
       .pWin32SurfaceInfo = nullptr,
       .pMetalSurfaceCreateInfo = &metal,
+#endif
       .pWaylandSurfaceCreateInfo = nullptr,
       .pXcbSurfaceCreateInfo = nullptr,
       .pXlibSurfaceCreateInfo = nullptr,
@@ -4552,7 +4671,11 @@ bool Open(SDL_Window *window)
       .importedLightIntensityScaleSpot = 1.0f,
    };
    fprintf(stderr, "RT: loading the path tracer from %s/bin\n", g_rtDir.c_str());
+#if defined(__MINGW32__)
+   RgResult r = rgLoadLibraryAndCreate(&info, false, kRtglLibrary, &rt, &g_lib);
+#else
    RgResult r = rgLoadLibraryAndCreate(&info, false, nullptr, &rt, &g_lib);
+#endif
    if (r != RG_RESULT_SUCCESS) {
       const char *err = r == RG_RESULT_CANT_FIND_DYNAMIC_LIBRARY ? dlerror() : nullptr;
       fprintf(stderr, "RT: RTGL1 failed to start (RgResult %d%s%s); using OpenGL\n", int(r),
@@ -4563,7 +4686,7 @@ bool Open(SDL_Window *window)
       return false;
    }
    g_active = true;
-   fprintf(stderr, "RT: RTGL1 started (MetalFX mode %d)\n", g_cfg.upscale);
+   fprintf(stderr, "RT: RTGL1 started (upscaling: %s)\n", upscale_name().c_str());
    return true;
 }
 
@@ -5352,21 +5475,15 @@ void render_size(int &w, int &h)
    h = std::max(1, int(g_drawableH * f));
 }
 
-const char *kUpscaleNames[] = {"Off",
-                               "MetalFX Quality",
-                               "MetalFX Balanced",
-                               "MetalFX Performance",
-                               "MetalFX Ultra Performance",
-                               "MetalFX Custom"};
 
 enum UiRow {
-   kRowPreset, kRowUpscale, kRowScale, kRowOutput, kRowDynres, kRowBounces, kRowReach, kRowLights, kRowLightFade, kRowCandidates, kRowNeighbours, kRowLightCull, kRowResponse, kRowFlicker, kRowVolumetric, kRowShafts, kRowFog, kRowFogLit, kRowFogQuality, kRowSmoke, kRowPlayerBody, kRowPlayerLegs, kRowShadowAlert, kRowTestMirror, kRowBloom, kRowVsync, kRowFrameCap,
+   kRowPreset, kRowUpscale, kRowRayRecon, kRowScale, kRowOutput, kRowDynres, kRowBounces, kRowReach, kRowLights, kRowLightFade, kRowCandidates, kRowNeighbours, kRowLightCull, kRowResponse, kRowFlicker, kRowVolumetric, kRowShafts, kRowFog, kRowFogLit, kRowFogQuality, kRowSmoke, kRowPlayerBody, kRowPlayerLegs, kRowShadowAlert, kRowTestMirror, kRowBloom, kRowVsync, kRowFrameCap,
    kRowFps, kRowDetection, kRowGemScale, kRowGemMatch, kRowGemEase, kRowLight, kRowExposure, kRowDarkAdapt, kRowContrast, kRowAmbient, kRowAmbientFollow, kRowShadowCool, kRowSkySeen, kRowSky, kRowMoon, kRowMoonDir, kRowMoonHeight, kRowSun, kRowSunHalf, kRowLightSize, kRowRough, kRowSmooth, kRowSteady, kRowReuseModels, kRowFixtures, kRowFixtureLight, kRowSmallLamps, kRowLightFix, kRowGlow, kRowFlameGlow, kRowLavaGlow, kRowEffects, kRowMaterials, kRowBump, kRowCrevice, kRowTexDetail, kRowParallax, kRowPolish, kRowWater, kRowUnderwater, kRowTracedSound, kRowHrtf,
    kRowDebug, kRowThinSeeThrough, kRowFreeze, kRowTraceTest, kRowBackFaces, kRowReuse, kRowBlink, kRowPerf, kRowInspect, kRowSkipMission, kRowReset, kRowDev, kRowCount
 };
 
 const char *kRowLabels[kRowCount] = {
-   "Quality preset", "Upscaler", "Render resolution", "Output resolution", "Dynamic resolution", "Bounce light", "Light reach", "Lights traced",
+   "Quality preset", "Upscaler", "  Ray Reconstruction (DLSS)", "Render resolution", "Output resolution", "Dynamic resolution", "Bounce light", "Light reach", "Lights traced",
    "Lights coming into range", "Lights tried per pixel", "  Lights shared with neighbours", "Lights behind walls", "Light changes", "Light flicker",
    "God rays (volumetric)", "  God ray strength", "Mission fog", "  Fog lit by the lamps", "  Lit fog quality", "Smoke and steam", "Garrett's shadow and reflection", "  Garrett himself seen", "  Guards notice his shadow", "  Test mirror", "Bloom", "VSync", "Frame rate limit", "FPS counter", "Light gem and guards", "  Light gem brightness", "  Light gem falloff", "  Light gem response", "Light brightness", "Darkest exposure", "  Eyes adjust to the dark", "  Deep shadows (display)", "Ambient light", "  Follows the game's light", "  Shadow colour", "Sky brightness (as seen)", "Sky light (on the level)", "Moonlight", "  Moon direction", "  Moon height", "Sunlight (Thief 2 missions)", "  Its shadows",
    "Light size (soft shadows)", "Surface roughness", "Model shading", "Model faces", "  Still models drawn once", "Torches and lamps", "Lamp and torch light", "Lamp reach", "Lights in walls", "Lamp glow", "Flame glow", "Lava glow", "Effect lights (spells, crystals...)", "Materials", "Bumps", "Crevices", "Texture detail", "Parallax depth", "Polished reflections", "Water", "  Under water: brighter", "Traced sound (Steam Audio)", "  Headphone 3D sound (HRTF)",
@@ -5376,7 +5493,7 @@ const char *kRowLabels[kRowCount] = {
 // The panel: the main settings, then "Developer settings" -- every other one,
 // the finer and the technical, shown when it is opened
 const int kMainRows[] = {
-   kRowPreset, kRowUpscale, kRowOutput, kRowDynres, kRowFrameCap, kRowVsync, kRowFps,
+   kRowPreset, kRowUpscale, kRowRayRecon, kRowOutput, kRowDynres, kRowFrameCap, kRowVsync, kRowFps,
    kRowLight, kRowAmbient, kRowExposure, kRowDarkAdapt, kRowContrast,
    kRowVolumetric, kRowFog, kRowBloom, kRowWater, kRowPlayerBody,
    kRowTracedSound, kRowHrtf, kRowReset, kRowDev,
@@ -5392,6 +5509,10 @@ std::vector<int> visible_rows()
              !(g_shipping && r == kRowPerf))
             rows.push_back(r);
    }
+#if defined(__APPLE__)
+   // (DLSS's: not on a Mac)
+   rows.erase(std::remove(rows.begin(), rows.end(), int(kRowRayRecon)), rows.end());
+#endif
    return rows;
 }
 
@@ -5409,7 +5530,11 @@ std::string row_value(int row)
       return p >= 0 ? kPresets[p].name : "Custom";
    }
    case kRowDev: return g_devRows ? "Hide" : "Show more ...";
-   case kRowUpscale: return kUpscaleNames[std::clamp(g_cfg.upscale, 0, 5)];
+   case kRowUpscale: return upscale_name();
+   case kRowRayRecon:
+      if (g_cfg.upscale == 0 || g_cfg.upscaler != 0)
+         return g_cfg.rayRecon ? "On (with DLSS only)" : "Off";
+      return g_cfg.rayRecon ? "On" : "Off";
    case kRowScale:
       render_size(w, h);
       if (g_cfg.upscale >= 1 && g_cfg.upscale <= 4)
@@ -5673,7 +5798,20 @@ void change_row(int row, int dir)
       break;
    }
    case kRowDev: g_devRows = !g_devRows; return;   // not saved
+#if defined(__APPLE__)
    case kRowUpscale: g_cfg.upscale = (g_cfg.upscale + dir + 6) % 6; break;
+#else
+   case kRowUpscale: {
+      // Off, DLSS Quality .. Custom, FSR 2 Quality .. Custom
+      int i = g_cfg.upscale == 0 ? 0 : 1 + std::clamp(g_cfg.upscaler, 0, 1) * 5 + g_cfg.upscale - 1;
+      i = (i + dir + 11) % 11;
+      g_cfg.upscale = i == 0 ? 0 : 1 + (i - 1) % 5;
+      if (i)
+         g_cfg.upscaler = (i - 1) / 5;
+      break;
+   }
+#endif
+   case kRowRayRecon: g_cfg.rayRecon = !g_cfg.rayRecon; break;
    case kRowScale: {
       if (g_cfg.upscale >= 1 && g_cfg.upscale <= 4) {
          // leave the preset for a custom scale starting where the preset was
@@ -6081,7 +6219,7 @@ void perf_frame(double t)
       static const char *kGi[] = {"2 half rate", "1", "2", "1 half rate"};
       fprintf(f, "[%7.1f s] camera (%.1f %.1f %.1f) m  traced %dx%d -> output %dx%d  %s%s  bounces %s  reach %d m  lights tried %d  bloom %d  vsync %d  limit %d fps%s%s\n",
               t - g_perf.start, cam.data[0], cam.data[1], cam.data[2], rw, rh, g_drawableW, g_drawableH,
-              kUpscaleNames[std::clamp(g_cfg.upscale, 0, 5)], g_cfg.dynres > 0 ? " (dynamic)" : "",
+              upscale_name().c_str(), g_cfg.dynres > 0 ? " (dynamic)" : "",
               kGi[std::clamp(g_cfg.gi, 0, 3)], g_cfg.reach, g_cfg.candidates, int(g_cfg.bloom), int(g_vsync), g_cfg.frameCap,
               g_traceTest ? "  TRACING TEST: " : "", g_traceTest ? kTraceTestNames[std::clamp(g_traceTest, 0, 5)] : "");
       fprintf(f, "  %.1f fps  frame avg %.1f ms  median %.1f  95%% %.1f  worst %.1f\n", n / (t - g_perf.windowStart),
@@ -6266,6 +6404,9 @@ void wd_start()
    if (started)
       return;
    started = true;
+#if defined(__MINGW32__)
+   // (no signals to sample the main thread with on Windows)
+#else
    g_wdMain = pthread_self();
    struct sigaction sa {};
    sa.sa_handler = wd_signal;
@@ -6300,6 +6441,7 @@ void wd_start()
          nextMs = samples < 3 ? stallMs + 250 : stallMs + 2000;
       }
    }).detach();
+#endif
 }
 
 void count_frame(bool scene)

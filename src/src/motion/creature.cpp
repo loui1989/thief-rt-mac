@@ -26,7 +26,7 @@
 
 #include <cfgdbg.h>
 #include <mprintf.h>
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__MINGW32__)
 #include <execinfo.h>
 #endif
 #include <timings.h>
@@ -827,7 +827,7 @@ void LGAPI CrPosPropListener(sPropertyListenMsg* msg, PropListenerData data)
          s_obj[s_n++] = msg->obj;
          mprintf("%s moved from outside its motion: its butt from %.2f to %.2f -- kept at its own height\n",
                  ObjWarnName(msg->obj), own.z, to.z);
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || defined(__linux__) || defined(__MINGW32__)
          if (s_n <= 4)
          {
             void *frames[12];

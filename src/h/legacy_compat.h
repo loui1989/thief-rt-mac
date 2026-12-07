@@ -1,11 +1,15 @@
 #pragma once
 
-#if !defined(_WIN32)
+#if !defined(DARK_WIN32)
 // System structures keep their native layout although most engine code is
 // built with -fpack-struct=1 (see platform_io.h). Some macOS SDK headers end
 // with "#pragma pack()", which resets to the 1-byte default, so natural
 // packing is re-established after each.
 #pragma pack(push, 8)
+#ifdef __MINGW32__
+#include <dark_mingw.h>
+#pragma pack(8)
+#endif
 #include <alloca.h>
 #pragma pack(8)
 #include <ctype.h>
@@ -31,7 +35,9 @@
 #undef link
 #pragma pack(pop)
 
+#ifndef __MINGW32__
 #define _alloca alloca
+#endif
 #define _snprintf snprintf
 #define _vsnprintf vsnprintf
 #define _stricmp strcasecmp
@@ -40,25 +46,33 @@
 #define stricmp strcasecmp
 #define strnicmp strncasecmp
 #define strcmpi strcasecmp
+#ifndef __MINGW32__
 #define _O_RDONLY O_RDONLY
 #define _O_RDWR O_RDWR
 #define _O_CREAT O_CREAT
 #define _O_TRUNC O_TRUNC
+#endif
 #define tell(fd) ((long)lseek((fd), 0, SEEK_CUR))
 #define chsize(fd, size) ftruncate((fd), (off_t)(size))
 #define _chsize(fd, size) ftruncate((fd), (off_t)(size))
 #define _fileno fileno
 #define _fstat fstat
 #define _stat stat
+#ifndef __MINGW32__
 #define _isnan isnan
+#endif
 #ifndef _MAX_PATH
 #define _MAX_PATH PATH_MAX
 #endif
 #ifndef __int64
 #define __int64 long long
 #endif
+#ifndef __min
 #define __min(a, b) ((a) < (b) ? (a) : (b))
+#endif
+#ifndef __max
 #define __max(a, b) ((a) > (b) ? (a) : (b))
+#endif
 #ifndef S_IREAD
 #define S_IREAD S_IRUSR
 #endif

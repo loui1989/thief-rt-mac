@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #include "../winsrc/lg/thrdtool.h"
 #else
 

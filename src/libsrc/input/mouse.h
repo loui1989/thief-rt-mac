@@ -140,7 +140,7 @@ errtype mouse_init(short xsize, short ysize);
 void mouse_shutdown(void);
 
 // Tell the mouse library where to get timestamps from.
-#ifndef _WIN32
+#ifndef DARK_WIN32
 errtype mouse_set_timestamp_register(ulong* tstamp);
 #else
 typedef ulong (*fn_mouse_ticks_t)();
@@ -160,7 +160,7 @@ errtype mouse_put_xy(short x, short y);
 // Select relative pointer capture for contexts that bind mouse axes.  The
 // Windows input path already recenters through SetMousePos, so this is only a
 // platform-provider operation elsewhere.
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #define mouse_set_relative_mode(enabled) (OK)
 #define mouse_consume_relative_motion(x, y) (FALSE)
 #else

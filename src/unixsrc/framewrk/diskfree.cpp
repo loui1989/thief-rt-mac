@@ -3,17 +3,29 @@
 #pragma pack(push, 8)
 #include <limits.h>
 #include <stdio.h>
+#ifdef __MINGW32__
+#include <win_host.h>
+#else
 #include <sys/statvfs.h>
+#endif
 #pragma pack(pop)
 
 extern "C" int compute_free_diskspace(char *path)
 {
+#ifdef __MINGW32__
+    const long long bytes = dark_win_free_bytes(path);
+    if (bytes < 0)
+        return -1;
+    return bytes > INT_MAX ? INT_MAX : static_cast<int>(bytes);
+#endif
+#ifndef __MINGW32__
     struct statvfs info = {};
     if (statvfs(path && *path ? path : ".", &info) != 0)
         return -1;
     const unsigned long long bytes =
         static_cast<unsigned long long>(info.f_bavail) * info.f_frsize;
     return bytes > INT_MAX ? INT_MAX : static_cast<int>(bytes);
+#endif
 }
 
 extern "C" BOOL CheckForDiskspaceAndMessage(char *path, int minimumMegabytes)

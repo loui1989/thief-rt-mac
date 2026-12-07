@@ -51,7 +51,7 @@
 //
 //  Additional conventions specify defining convenience macros:
 //
-//  #if defined(_WIN32)
+//  #if defined(DARK_WIN32)
 //  #define LoadDynFoo()    DynFunc(foo).Load()
 //  #define UnloadDynFoo()  DynFunc(foo).Unload()
 //  #define DynFoo          (DynFunc(foo).GetProcAddress())

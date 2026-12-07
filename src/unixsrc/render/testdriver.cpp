@@ -9,10 +9,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <spawn.h>
 #include <string>
-#include <sys/wait.h>
 #include <vector>
+#ifdef __MINGW32__
+#include <win_host.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#endif
 
 #ifdef __APPLE__
 // (the Objective-C runtime by hand: its headers' BOOL is not the engine's)
@@ -20,7 +24,9 @@ extern "C" void objc_msgSend(void);
 extern "C" void *sel_registerName(const char *name);
 #endif
 
+#ifndef __MINGW32__
 extern char **environ;
+#endif
 
 namespace testdriver {
 
@@ -142,6 +148,7 @@ void key(SDL_Window *w, const std::string &name)
    }
 }
 
+#ifndef __MINGW32__
 void run(const std::vector<std::string> &argv)
 {
    std::vector<char *> args;
@@ -154,6 +161,7 @@ void run(const std::vector<std::string> &argv)
       waitpid(pid, &status, 0);
    }
 }
+#endif
 
 void shot(SDL_Window *w, const std::string &name)
 {
@@ -170,6 +178,15 @@ void shot(SDL_Window *w, const std::string &name)
       run({"/usr/sbin/screencapture", "-x", "-o", "-l" + std::to_string(number), path});
    else
       run({"/usr/sbin/screencapture", "-x", path});
+#elif defined(__MINGW32__)
+   // (Windows: the window from the screen, as a BMP beside the name asked for)
+   SDL_SysWMinfo info;
+   SDL_VERSION(&info.version);
+   std::string bmp = path.substr(0, path.size() - 4) + ".bmp";
+   if (w && SDL_GetWindowWMInfo(w, &info) && info.subsystem == SDL_SYSWM_WINDOWS)
+      dark_win_capture_window((void *)info.info.win.window, bmp.c_str());
+   say("picture", bmp);
+   return;
 #else
    (void)w;
    const char *display = getenv("DISPLAY");

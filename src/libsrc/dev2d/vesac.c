@@ -10,7 +10,7 @@
  *
  */
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
 
 #include <stdlib.h>
 #include <string.h>
@@ -1472,4 +1472,4 @@ void vbe_close(grs_sys_info *info)
    gsSel = 0;
 } // vbe_close
 
-#endif /* !_WIN32 */
+#endif /* !DARK_WIN32 */

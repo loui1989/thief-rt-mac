@@ -229,7 +229,7 @@
 #endif
 
 
-#ifndef _WIN32
+#ifndef DARK_WIN32
 #define RAYCAST_ERROR
 #endif
 

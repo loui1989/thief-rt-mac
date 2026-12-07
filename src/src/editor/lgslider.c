@@ -16,7 +16,7 @@
  */
 
 // library includes
-#ifdef _WIN32
+#ifdef DARK_WIN32
 #include <comtools.h>
 #include <appagg.h>
 #include <dispapi.h>

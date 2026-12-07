@@ -98,7 +98,7 @@ static void DecodeFilename(unsigned long ulEncodedFilename, char * pszTo)
 // Override the default library _assert routine
 //
 
-#ifndef _MSC_VER
+#if !defined(_MSC_VER) && !defined(__MINGW32__)
 #ifndef __WATCOMC__
 extern "C" void __cdecl _assert(void * cond, void * file, unsigned line)
 #else
