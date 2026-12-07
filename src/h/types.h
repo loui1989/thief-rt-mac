@@ -130,7 +130,7 @@ typedef unsigned long DWORD_PTR;
 typedef unsigned char   uchar;
 typedef unsigned short  ushort;
 typedef unsigned int    uint;
-#if ULONG_MAX == UINT32_MAX
+#if ULONG_MAX == UINT32_MAX && !defined(__MINGW32__)
 typedef unsigned long   ulong;
 #else
 typedef uint32_t        ulong;
@@ -159,7 +159,7 @@ typedef   signed short  sint16;
 typedef   signed short  int16;
 typedef unsigned short  WORD;
 
-#if ULONG_MAX == UINT32_MAX
+#if ULONG_MAX == UINT32_MAX && !defined(__MINGW32__)
 typedef unsigned long   uint32;
 typedef   signed long   sint32;
 typedef   signed long   int32;

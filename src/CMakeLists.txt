@@ -193,7 +193,7 @@ if(DARK_BUILD_ENGINE)
       # On a case-insensitive file system (macOS) EXISTS accepts the
       # manifest's spelling, so always look up the name as it is on disk:
       # the source filters below compare paths case-sensitively.
-      if(NOT APPLE AND EXISTS "${resolved}/${part}")
+      if(NOT APPLE AND NOT WIN32 AND EXISTS "${resolved}/${part}")
         set(resolved "${resolved}/${part}")
         continue()
       endif()
@@ -334,6 +334,9 @@ if(DARK_BUILD_ENGINE)
       -Wno-unused-result
       -Wno-pointer-arith
       -Wno-deprecated
+      # (GCC 14 made these errors in C; the legacy code's pointer and
+      # integer mixes are checked by the other compilers' warnings)
+      $<$<AND:$<COMPILE_LANGUAGE:C>,$<C_COMPILER_ID:GNU>>:-Wno-error=incompatible-pointer-types>
       $<$<COMPILE_LANGUAGE:CXX>:-Wno-conversion-null>
       $<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof>
     )

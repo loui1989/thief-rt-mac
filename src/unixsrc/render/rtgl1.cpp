@@ -4354,6 +4354,16 @@ void upload_world()
       if (lava && (g.underside || lavaKind == 2))
          continue;
       if (lava) {
+         // (testing: where the mission's lava is, in feet as whereami says
+         // -- the first few pools, once a mission)
+         static std::set<std::pair<int, int>> s_lavaLogged;
+         if (getenv("DARK_TEST_LAVA_LOG") && !g.verts.empty() && s_lavaLogged.size() < 12) {
+            const float *p = g.verts[0].position;
+            const std::pair<int, int> key{int(p[0] / kMetersPerUnit / 20.0f), int(p[1] / kMetersPerUnit / 20.0f)};
+            if (s_lavaLogged.insert(key).second)
+               fprintf(stderr, "RT: lava at %.1f %.1f %.1f ft\n", p[0] / kMetersPerUnit, p[1] / kMetersPerUnit,
+                       p[2] / kMetersPerUnit);
+         }
          flags &= ~RgMeshPrimitiveFlags(RG_MESH_PRIMITIVE_ALPHA_TESTED);
          flags |= RG_MESH_PRIMITIVE_LAVA;
       } else if (g.flags & kRenderRTWorldWater) {

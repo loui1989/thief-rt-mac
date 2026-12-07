@@ -3,7 +3,11 @@
 #pragma pack(push, 8)
 #include "testdriver.h"
 
+#ifdef __MINGW32__
+#include <SDL2/SDL.h>   // (not SDL_syswm.h: <windows.h> can't sit beside the engine's types)
+#else
 #include <SDL2/SDL_syswm.h>
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -180,11 +184,10 @@ void shot(SDL_Window *w, const std::string &name)
       run({"/usr/sbin/screencapture", "-x", path});
 #elif defined(__MINGW32__)
    // (Windows: the window from the screen, as a BMP beside the name asked for)
-   SDL_SysWMinfo info;
-   SDL_VERSION(&info.version);
    std::string bmp = path.substr(0, path.size() - 4) + ".bmp";
-   if (w && SDL_GetWindowWMInfo(w, &info) && info.subsystem == SDL_SYSWM_WINDOWS)
-      dark_win_capture_window((void *)info.info.win.window, bmp.c_str());
+   void *instance = nullptr, *hwnd = nullptr;
+   if (w && dark_win_sdl_window(w, &instance, &hwnd))
+      dark_win_capture_window(hwnd, bmp.c_str());
    say("picture", bmp);
    return;
 #else
