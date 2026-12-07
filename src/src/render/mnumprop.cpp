@@ -39,6 +39,10 @@
 #include <matrix.h>
 #include <rendprop.h>
 #endif
+#include <traitman.h>
+#include <appagg.h>
+#include <iobjsys.h>
+#include <propman.h>
 
 // Must be last header
 #include <dbmem.h>
@@ -373,6 +377,51 @@ static ITrait* modelname_trait()
    return trait;
 }
 
+// A weapon's or an item's model (the player's arm and what it holds,
+// arrows, keys, loot, potions): told to the resource manager around its
+// load -- in a fan mission not made for the Remastered (The Black Parade) its
+// HD model is still taken, where other objects keep the mission's own
+// (resman.cpp, PreferRemasteredModel)
+extern "C" int g_ResModelIsItem;
+EXTERN ObjID PlayerArm();
+static BOOL obj_is_item(ObjID obj)
+{
+   if (obj == OBJ_NULL)
+      return FALSE;
+   if (obj == PlayerArm())
+      return TRUE;
+   AutoAppIPtr_(PropertyManager, pPropMan);
+   {
+      cAutoIPtr<IProperty> inv(pPropMan->GetPropertyNamed("InvType"));
+      IIntProperty* pInt = NULL;
+      if (!!inv && inv->IsRelevant(obj) &&
+          SUCCEEDED(inv->QueryInterface(IID_IIntProperty, (void**)&pInt)))
+      {
+         int type = 0;
+         const BOOL got = pInt->Get(obj, &type);
+         pInt->Release();
+         if (got)
+            return type != 0;   // an item or a weapon, not junk
+      }
+   }
+   {
+      cAutoIPtr<IProperty> loot(pPropMan->GetPropertyNamed("Loot"));
+      if (!!loot && loot->IsRelevant(obj))
+         return TRUE;
+   }
+   static const char* const kArchetypes[] = { "Weapon", "Projectile", "Arrow", "Arrows", "Key", "Keys", "Loot",
+                                              "Potions", "Potion" };
+   AutoAppIPtr_(ObjectSystem, pObjSys);
+   AutoAppIPtr_(TraitManager, pTraitMan);
+   for (const char* name : kArchetypes)
+   {
+      const ObjID arch = pObjSys->GetObjectNamed(name);
+      if (arch != OBJ_NULL && pTraitMan->ObjHasDonor(obj, arch))
+         return TRUE;
+   }
+   return FALSE;
+}
+
 void ObjLoadModel(ObjID obj)
 {
    ObjID donor = obj;
@@ -388,7 +437,10 @@ void ObjLoadModel(ObjID obj)
    Label* mname;
    if (Name->GetSimple(donor,&mname))
    {
+      const int wasItem = g_ResModelIsItem;
+      g_ResModelIsItem = obj_is_item(obj) || obj_is_item(donor);
       int idx = objmodelLoadModel(mname->text);
+      g_ResModelIsItem = wasItem;
       Assert_(modelnumberprop);
       // clear out old model number
       int oldidx = -1;

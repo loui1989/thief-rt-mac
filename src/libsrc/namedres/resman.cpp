@@ -1351,6 +1351,34 @@ bool FanMissionRemastered(const std::string& fmRoot)
 }
 } // namespace
 
+// The model being bound is a weapon's or an item's (the player's arm, held
+// weapons, arrows, keys, loot, potions: set by the game around its load,
+// mnumprop.cpp): in such a fan mission it is the HD one after all, where the
+// mission's copy is the game's own, unchanged.
+extern "C" {
+int g_ResModelIsItem = 0;
+}
+
+namespace
+{
+bool ReadAllModel(IStore* pStore, const char* pName, std::vector<char>& out)
+{
+	IStoreStream* s = pStore ? pStore->OpenStream(pName, 0) : nullptr;
+	if (!s)
+		return false;
+	const long size = s->GetSize();
+	bool ok = size >= 0 && size < (64 << 20);
+	if (ok)
+	{
+		out.resize((size_t)size);
+		ok = size == 0 || s->Read(size, out.data()) == size;
+	}
+	s->Close();
+	s->Release();
+	return ok;
+}
+} // namespace
+
 void cResMan::PreferRemasteredModel(cSearchPath* pPath, const char* const* ppNames, int nNames,
 	const char* pRelPath, const char* pName, IStore** ppStore, IStore** ppCanon, int* pIndex)
 {
@@ -1360,40 +1388,76 @@ void cResMan::PreferRemasteredModel(cSearchPath* pPath, const char* const* ppNam
 	std::string fmRoot = NormalPath(fm);
 	while (!fmRoot.empty() && fmRoot.back() == '/')
 		fmRoot.pop_back();
-	if (UnderPath(*ppCanon, fmRoot) || UnderPath(*ppStore, fmRoot))
+	const bool fromMission = UnderPath(*ppCanon, fmRoot) || UnderPath(*ppStore, fmRoot);
+	const bool item = g_ResModelIsItem != 0;
+	if (fromMission && !item)
 		return;   // the mission's own
 	if (FanMissionRemastered(fmRoot))
 		return;
+	if (!fromMission && item)
+		return;   // a mod's HD one, for a weapon or an item
 	IStore* stores[8] = {};
 	IStore* canons[8] = {};
 	int idx[8] = {};
 	const int n = pPath->FindEach(ppNames, nNames, pRelPath, stores, canons, idx, 8);
-	// found in a mod (not the last root, the game's own): the game's instead
 	const int base = n - 1;
-	int found = -1;
-	const std::string mine = NormalPath((*ppStore)->GetFullPathName());
-	for (int k = 0; k < n && found < 0; ++k)
-		if (stores[k] == *ppStore || NormalPath(stores[k]->GetFullPathName()) == mine)
-			found = k;
-	if (base > 0 && found >= 0 && found < base)
+	int pick = -1;
+	const char* why = "";
+	if (item)
+	{
+		// the mission's copy, the game's own unchanged: the first mod's instead
+		int mine = -1, alt = -1;
+		for (int k = 0; k < n && mine < 0; ++k)
+			if (UnderPath(canons[k], fmRoot) || UnderPath(stores[k], fmRoot))
+				mine = k;
+		for (int k = mine + 1; mine >= 0 && k < n && alt < 0; ++k)
+			if (!UnderPath(canons[k], fmRoot) && !UnderPath(stores[k], fmRoot))
+				alt = k;
+		if (mine >= 0 && alt >= 0 && alt < base)
+		{
+			std::vector<char> ours, theirs;
+			if (ReadAllModel(stores[mine], ppNames[idx[mine]], ours) &&
+			    ReadAllModel(stores[base], ppNames[idx[base]], theirs) && !ours.empty() &&
+			    ours.size() == theirs.size() && !memcmp(ours.data(), theirs.data(), ours.size()))
+			{
+				pick = alt;
+				why = "the mod's (a weapon or an item; the mission's is the game's own)";
+			}
+		}
+	}
+	else
+	{
+		// found in a mod (not the last root, the game's own): the game's instead
+		int found = -1;
+		const std::string mine = NormalPath((*ppStore)->GetFullPathName());
+		for (int k = 0; k < n && found < 0; ++k)
+			if (stores[k] == *ppStore || NormalPath(stores[k]->GetFullPathName()) == mine)
+				found = k;
+		if (base > 0 && found >= 0 && found < base)
+		{
+			pick = base;
+			why = "the game's own (not the mod's)";
+		}
+	}
+	if (pick >= 0)
 	{
 		{
 			std::lock_guard<std::mutex> lock(g_modelMutex);
-			if (g_modelLogged < 20)
+			if (g_modelLogged < 40)
 			{
 				++g_modelLogged;
-				fprintf(stderr, "Models: %s: the game's own (not the mod's)\n", ppNames[idx[base]]);
+				fprintf(stderr, "Models: %s: %s\n", ppNames[idx[pick]], why);
 			}
 		}
 		(*ppStore)->Release();
 		if (*ppCanon)
 			(*ppCanon)->Release();
-		*ppStore = stores[base];
+		*ppStore = stores[pick];
 		(*ppStore)->AddRef();
-		*ppCanon = canons[base];
+		*ppCanon = canons[pick];
 		if (*ppCanon)
 			(*ppCanon)->AddRef();
-		*pIndex = idx[base];
+		*pIndex = idx[pick];
 	}
 	for (int k = 0; k < n; ++k)
 	{
