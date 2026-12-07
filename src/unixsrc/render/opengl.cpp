@@ -3977,7 +3977,7 @@ namespace modelbuf {
 struct Model { GLuint vao = 0, vbo = 0; int count = 0; SDL_GLContext ctx = nullptr; };
 // a frame's models' points, lights and normals, one after another (texels:
 // 4 floats each), in a buffer written through and started again when full
-constexpr int kTexels = 1 << 18;   // (4 MB)
+constexpr int kTexels = 1 << 20;   // (16 MB)
 GLuint g_tbo = 0, g_tex = 0;
 int g_at = kTexels;
 SDL_GLContext g_madeFor = nullptr;
@@ -4078,10 +4078,18 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
       o[i * 4] = norms[i];
    glBindBuffer(GL_TEXTURE_BUFFER, g_tbo);
    if (g_at + texels > kTexels) {
+      // (a new store: the old one the GPU's until it is done with it)
       glBufferData(GL_TEXTURE_BUFFER, GLsizeiptr(kTexels) * 16, nullptr, GL_STREAM_DRAW);
       g_at = 0;
    }
-   glBufferSubData(GL_TEXTURE_BUFFER, GLintptr(g_at) * 16, GLsizeiptr(texels) * 16, g_pack.data());
+   // (written where nothing drawn yet reads: unsynchronised -- a plain
+   // write waited for the GPU each model, 7 ms of a frame)
+   if (void *dst = glMapBufferRange(GL_TEXTURE_BUFFER, GLintptr(g_at) * 16, GLsizeiptr(texels) * 16,
+                                    GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT)) {
+      memcpy(dst, g_pack.data(), size_t(texels) * 16);
+      glUnmapBuffer(GL_TEXTURE_BUFFER);
+   } else
+      glBufferSubData(GL_TEXTURE_BUFFER, GLintptr(g_at) * 16, GLsizeiptr(texels) * 16, g_pack.data());
    glBindBuffer(GL_TEXTURE_BUFFER, 0);
    glUseProgram(g_sceneProgram);
    glUniform1f(uMode, 1.0f);
