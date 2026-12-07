@@ -445,6 +445,15 @@ typedef struct {
    int key, tex, page, count, at;
 } glw_bucket;
 
+static glw_bucket *g_sort_buckets;
+static int bucket_cmp(const void *a, const void *b)
+{
+   const glw_bucket *x = &g_sort_buckets[*(const int *)a], *y = &g_sort_buckets[*(const int *)b];
+   if (x->page != y->page)
+      return x->page - y->page;
+   return x->tex - y->tex;
+}
+
 void portal_glw_frame(const int *cells, int ncells)
 {
    static glw_bucket buckets[GLW_HASH];
@@ -600,6 +609,9 @@ void portal_glw_frame(const int *cells, int ncells)
          s_flip = getenv("DARK_GL_WORLD_FLIP") != NULL;
       RenderBackendWorldBegin(cam, prj, (det > 0.0f) != (s_flip != 0));
    }
+   // (by page, then texture: each page bound once)
+   g_sort_buckets = buckets;
+   qsort(used, nused, sizeof(int), bucket_cmp);
    for (i = 0; i < nused; ++i) {
       glw_bucket *b = &buckets[used[i]];
       grs_bitmap *tex = portal_get_texture(b->tex);

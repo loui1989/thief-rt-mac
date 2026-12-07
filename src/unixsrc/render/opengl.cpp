@@ -3697,6 +3697,8 @@ bool g_uploaded = false;
 GLint uWorldMode = -1, uWorldToClip = -1, uUvScale0 = -1;
 bool g_in = false;
 float g_aniso = 0.0f;
+int g_lastPage = -1, g_lastBlend = -1, g_lastAlpha = -1;
+float g_lastScale[2] = {-1.0f, -1.0f};
 
 void make()
 {
@@ -3841,6 +3843,12 @@ void RenderBackendWorldBegin(const float *cam, const float *prj, int frontCCW)
    glEnable(GL_DEPTH_TEST);
    glDepthFunc(GL_LEQUAL);
    glDepthMask(GL_TRUE);
+   g_lastPage = -1;
+   g_lastBlend = -1;
+   g_lastAlpha = -1;
+   g_lastScale[0] = g_lastScale[1] = -1.0f;
+   if (dyn::uNormal >= 0 && !g_dynBumpSetting)
+      glUniform1f(dyn::uNormal, 0.0f);
    static const bool s_noCull = getenv("DARK_GL_WORLD_NOCULL") != nullptr;
    if (s_noCull)
       glDisable(GL_CULL_FACE);
@@ -3856,8 +3864,8 @@ void RenderBackendWorldDraw(int page, float uScale, float vScale, const int *fir
    using namespace worldbuf;
    if (!g_in || runs <= 0 || page < 0 || page >= int(g_pages.size()))
       return;
+   // (the texture bound already, on unit 0: lgd3d_world_texture's setup)
    Texture *t = static_cast<Texture *>(g_textures[0]);
-   bind_texture(0, t);
    if (t) {
       if (!t->mipped) {
          glGenerateMipmap(GL_TEXTURE_2D);
@@ -3873,15 +3881,27 @@ void RenderBackendWorldDraw(int page, float uScale, float vScale, const int *fir
          t->mipFilter = true;
       }
    }
-   glActiveTexture(GL_TEXTURE1);
-   glBindTexture(GL_TEXTURE_2D, g_pages[page]);
-   glActiveTexture(GL_TEXTURE0);
-   if (dyn::uNormal >= 0 && dyn::g_active)
+   if (page != g_lastPage) {
+      g_lastPage = page;
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_2D, g_pages[page]);
+      glActiveTexture(GL_TEXTURE0);
+   }
+   if (dyn::uNormal >= 0 && dyn::g_active && g_dynBumpSetting)
       dyn::bind_normal(t);
-   glUseProgram(g_sceneProgram);
-   apply_blend_state();
-   glUniform1f(g_alphaTestUniform, g_alphaTest ? 1.0f : 0.0f);
-   glUniform2f(uUvScale0, uScale, vScale);
+   if (g_blendMode != g_lastBlend) {
+      g_lastBlend = g_blendMode;
+      apply_blend_state();
+   }
+   if (int(g_alphaTest) != g_lastAlpha) {
+      g_lastAlpha = g_alphaTest;
+      glUniform1f(g_alphaTestUniform, g_alphaTest ? 1.0f : 0.0f);
+   }
+   if (uScale != g_lastScale[0] || vScale != g_lastScale[1]) {
+      g_lastScale[0] = uScale;
+      g_lastScale[1] = vScale;
+      glUniform2f(uUvScale0, uScale, vScale);
+   }
    static_assert(sizeof(GLint) == sizeof(int), "GLint");
    glMultiDrawArrays(GL_TRIANGLES, reinterpret_cast<const GLint *>(firsts), reinterpret_cast<const GLsizei *>(counts),
                      runs);
