@@ -1649,6 +1649,10 @@ bool create_scene_pipeline()
    glUseProgram(g_sceneProgram);
    glUniform1i(glGetUniformLocation(g_sceneProgram, "texture0"), 0);
    glUniform1i(glGetUniformLocation(g_sceneProgram, "texture1"), 1);
+   // (the models' buffer, modelbuf: its own unit -- left on unit 0, a
+   // buffer sampler beside texture0's 2D one, every draw failed: black)
+   if (GLint u = glGetUniformLocation(g_sceneProgram, "mdData"); u >= 0)
+      glUniform1i(u, 8);
    g_viewportUniform = glGetUniformLocation(g_sceneProgram, "viewportSize");
    g_useTexture1Uniform = glGetUniformLocation(g_sceneProgram, "useTexture1");
    g_minLightUniform = glGetUniformLocation(g_sceneProgram, "minLight");
