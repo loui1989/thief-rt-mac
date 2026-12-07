@@ -195,7 +195,7 @@ static void ParsePassLine(sResImageInfo* info, sResMatPass* pass, const char* ke
 		else
 			pass->blend = kResMatAlpha;
 	}
-	else if (!_stricmp(key, "alpha") && n >= 1)
+	else if (!_stricmp(key, "alpha") && n >= 1 && _stricmp(a, "func") != 0)
 		pass->alpha = (float)atof(a);
 	else if (!_stricmp(key, "rgb") && n >= 3)
 	{
@@ -203,6 +203,10 @@ static void ParsePassLine(sResImageInfo* info, sResMatPass* pass, const char* ke
 		pass->rgb[1] = (float)atof(b);
 		pass->rgb[2] = (float)atof(c);
 	}
+	else if (!_stricmp(key, "shaded") && n >= 1)
+		pass->unlit = atoi(a) == 0;
+	else if (!_stricmp(key, "alpha") && n >= 2 && !_stricmp(a, "func"))
+		pass->incidence = 1;
 	else if (!_stricmp(key, "uv_source") && n >= 1)
 		pass->environment = !_stricmp(a, "ENVIRONMENT");
 	else if (!_stricmp(key, "uv_mod") && n >= 2)

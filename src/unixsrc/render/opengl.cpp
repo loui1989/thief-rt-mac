@@ -71,7 +71,7 @@ struct Texture {
    void *mat{};
    GLuint normal{};
 };
-namespace batch { void flush(); }   // (the game's draws put together: below)
+namespace batch { void flush(); extern int g_why[8], g_adds; }   // (the game's draws put together: below)
 SDL_Window *g_window;
 SDL_GLContext g_context;
 // The RTGL1 path tracer presents instead of OpenGL (rt_backend_internal.h).
@@ -2146,6 +2146,17 @@ void perf::log_line()
    s_at = now;
    int dw = 0, dh = 0;
    window_drawable_size(dw, dh);
+   {
+      // where, and what kept the game's draws apart (since the last line)
+      char where[160];
+      PlayerDescribeCamera(where, sizeof(where));
+      fprintf(stderr, "OpenGL: %s; %d draws given, apart for: texture %d, lightmap %d, blend %d, depth %d, fog %d, "
+                      "alpha test %d, bump %d\n",
+              where, batch::g_adds, batch::g_why[0], batch::g_why[1], batch::g_why[2], batch::g_why[3],
+              batch::g_why[4], batch::g_why[5], batch::g_why[6]);
+      batch::g_adds = 0;
+      memset(batch::g_why, 0, sizeof(batch::g_why));
+   }
    fprintf(stderr,
            "OpenGL timing (ms): game %.1f, drawing %.1f, lights' shadows %.1f, hud %.1f, swap %.1f; "
            "GPU scene %.1f, shadows %.1f, hud %.1f; models' maps drawn %d, waiting %d; %d draws, %d lights (setting %d, shadows %s, bump %s), "
@@ -2374,8 +2385,20 @@ void flush()
    g_verts.clear();
 }
 
+// (what parts draws, for the log: textures, lightmaps, blend, depth, fog, alpha test, other)
+int g_why[8], g_adds = 0;
 void add(const Key &k, const sRenderBackendVertex *v, int count)
 {
+   ++g_adds;
+   if (!g_verts.empty() && !(k == g_key)) {
+      g_why[0] += k.t0 != g_key.t0;
+      g_why[1] += k.t1 != g_key.t1 || k.second != g_key.second;
+      g_why[2] += k.blend != g_key.blend;
+      g_why[3] += k.depthCompare != g_key.depthCompare || k.depthWrite != g_key.depthWrite;
+      g_why[4] += k.fog != g_key.fog || k.fogColor != g_key.fogColor;
+      g_why[5] += k.alpha != g_key.alpha;
+      g_why[6] += k.normal != g_key.normal || k.dynOn != g_key.dynOn;
+   }
    if (!g_verts.empty() && (!(k == g_key) || g_verts.size() + size_t(count) > 60000))
       flush();
    else if (!g_verts.empty())

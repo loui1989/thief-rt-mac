@@ -27,6 +27,8 @@ typedef struct sResMatPass
    float scaleU, scaleV;         // uv_mod SCALE
    float spin;                   // uv_mod SPIN: turns a second, round the middle
    int   environment;            // uv_source ENVIRONMENT (a reflection: not drawn)
+   int   unlit;                  // shaded 0: not lit by the game's light
+   int   incidence;              // alpha func INCIDENCE (a rim light by the view's angle: not drawn)
 } sResMatPass;
 
 #ifdef __cplusplus

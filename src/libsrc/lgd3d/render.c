@@ -664,6 +664,18 @@ static const sModernPasses *modern_passes_for(int n)
       modern_pass_of[n] = NULL;
    }
    count = ResImageMaterialPasses(bm, tmp, RES_MAT_MAX_PASSES, &only);
+   // Only a moving material's passes are drawn (flowing water, a scrolling
+   // glow): the rest are NewDark's specular templates for Nightdive's HD
+   // models -- a reflection by the view's angle, a rim light -- not to be had
+   // this way, and drawn as layers they washed the models out and broke the
+   // draws apart (a street's 180 draws were 2,200).
+   {
+      int k, moving = 0;
+      for (k = 0; k < count; ++k)
+         moving |= tmp[k].scrollU != 0.0f || tmp[k].scrollV != 0.0f || tmp[k].spin != 0.0f;
+      if (!moving)
+         count = 0;
+   }
    if (count > 0) {
       sModernPasses *m = (sModernPasses *)malloc(sizeof(sModernPasses));
       if (m) {
@@ -671,6 +683,9 @@ static const sModernPasses *modern_passes_for(int n)
          m->only = only;
          memcpy(m->p, tmp, sizeof(sResMatPass) * count);
          modern_pass_of[n] = m;
+         if (getenv("DARK_MATERIAL_PASS_LOG"))
+            fprintf(stderr, "Material passes: texture %d: %d pass(es)%s, the first %s blend %d alpha %.2f\n", n, count,
+                    only ? " alone" : "", tmp[0].texture[0] ? tmp[0].texture : "(itself)", tmp[0].blend, tmp[0].alpha);
       }
    }
    return modern_pass_of[n];
@@ -748,8 +763,8 @@ static void modern_draw_passes(const sRenderBackendVertex *base, int count)
       void *tex = NULL;
       float ou, ov, ang, cs, sn, alpha = p->alpha;
       int opaque;
-      if (p->environment)
-         continue;   // (a reflection's: not drawn)
+      if (p->environment || p->incidence)
+         continue;   // (a reflection's, a rim light's: not drawn)
       if (p->texture[0]) {
          tex = modern_pass_texture(p->texture);
          if (!tex)
@@ -781,6 +796,8 @@ static void modern_draw_passes(const sRenderBackendVertex *base, int count)
          }
          v[i].u0 = u + ou;
          v[i].v0 = w + ov;
+         if (p->unlit)
+            v[i].r = v[i].g = v[i].b = 1.0f;
          v[i].r *= p->rgb[0];
          v[i].g *= p->rgb[1];
          v[i].b *= p->rgb[2];
