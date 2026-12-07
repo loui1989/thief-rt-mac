@@ -1453,8 +1453,8 @@ static BOOL render_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
               extern int g_MdGlAllowed;
               extern const void *g_MdGlOriginal;
               extern float g_MdGlScale[3];
-              g_MdGlAllowed = new_md != m;
-              g_MdGlOriginal = m;
+              g_MdGlAllowed = 1;
+              g_MdGlOriginal = new_md != m ? m : NULL;
               g_MdGlScale[0] = rendobjScaleVec->x;
               g_MdGlScale[1] = rendobjScaleVec->y;
               g_MdGlScale[2] = rendobjScaleVec->z;

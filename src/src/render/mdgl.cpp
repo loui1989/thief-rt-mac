@@ -57,6 +57,7 @@ namespace
 struct sMdGlRun
 {
    int first, count, slot;
+   bool blend;   // (its material's "translucency" 1: opaque, drawn blended -- its texture's alpha)
 };
 
 struct sMdGlModel
@@ -90,6 +91,7 @@ struct sCorner
 {
    float v[7];
    int slot;   // (-1: solid)
+   bool blend;
 };
 
 int wanted()
@@ -148,12 +150,17 @@ void build(sMdGlModel *g, mds_model *m, mds_parm parms[])
             g->why = 3;
             return;
          }
+      // (a material's "trans" is the alpha it is drawn with, blended: 1,
+      // its texture's own alpha only -- as Nightdive's models have most)
+      bool blend = false;
       if (use_alpha) {
          mds_pgon_aux *a = (mds_pgon_aux *)(&p->verts[n * (tmap ? 3 : 2)]);
-         if (a->mat < m->mats && md_amat(m, a->mat)->trans > 0.0f) {
+         const float t = a->mat < m->mats ? md_amat(m, a->mat)->trans : 0.0f;
+         if (t > 0.0f && t < 0.999f) {
             g->why = 4;
             return;   // (see-through: sorted, the old way)
          }
+         blend = t > 0.0f;
       }
       // a solid polygon's colour, as its draw would have it
       float color = -1.0f;
@@ -171,6 +178,7 @@ void build(sMdGlModel *g, mds_model *m, mds_parm parms[])
             const int i = idx[j];
             sCorner c;
             c.slot = tmap ? p->data : -1;
+            c.blend = blend;
             c.v[6] = color;
             c.v[0] = float(p->verts[i]);
             c.v[1] = lit ? float(p->verts[n + i] + 1) : 0.0f;
@@ -190,13 +198,16 @@ void build(sMdGlModel *g, mds_model *m, mds_parm parms[])
       g->why = 5;
       return;
    }
-   std::stable_sort(corners.begin(), corners.end(), [](const sCorner &a, const sCorner &b) { return a.slot < b.slot; });
+   // (by texture, the opaque first: the blended over them)
+   std::stable_sort(corners.begin(), corners.end(), [](const sCorner &a, const sCorner &b) {
+      return a.blend != b.blend ? !a.blend : a.slot < b.slot;
+   });
    std::vector<float> flat;
    flat.reserve(corners.size() * 7);
    for (size_t i = 0; i < corners.size(); ++i) {
       flat.insert(flat.end(), corners[i].v, corners[i].v + 7);
-      if (g->runs.empty() || g->runs.back().slot != corners[i].slot)
-         g->runs.push_back({int(i), 0, corners[i].slot});
+      if (g->runs.empty() || g->runs.back().slot != corners[i].slot || g->runs.back().blend != corners[i].blend)
+         g->runs.push_back({int(i), 0, corners[i].slot, corners[i].blend});
       ++g->runs.back().count;
    }
    g->gpu = RenderBackendModelCreate(flat.data(), int(corners.size()));
@@ -343,18 +354,20 @@ int draw_inner(mds_model *m, mds_parm parms[])
                                 (type_and & MD_PGON_LIGHT_ON) ? (rgb ? 2 : 1) : 0, alpha / 255.0f))
       WHY(3);
    for (const sMdGlRun &r : g->runs) {
+      if (r.blend)
+         lgd3d_set_blend(TRUE);
       if (r.slot < 0) {
          lgd3d_world_solid();
          RenderBackendModelDraw(r.first, r.count, 1.0f, 1.0f);
-         continue;
+      } else {
+         grs_bitmap *tex = r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
+         float sc[2];
+         int passes = 0;
+         if (tex && lgd3d_world_texture(tex, sc, &passes))
+            RenderBackendModelDraw(r.first, r.count, sc[0], sc[1]);
       }
-      grs_bitmap *tex = r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
-      if (!tex)
-         continue;
-      float sc[2];
-      int passes = 0;
-      if (lgd3d_world_texture(tex, sc, &passes))
-         RenderBackendModelDraw(r.first, r.count, sc[0], sc[1]);
+      if (r.blend)
+         lgd3d_set_blend(FALSE);
    }
    RenderBackendModelEnd();
    ++g_why[0];
