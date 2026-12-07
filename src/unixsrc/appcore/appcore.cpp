@@ -42,6 +42,8 @@ public:
       // Shut the engine down while every library is still intact; the
       // atexit copy of this handler then has nothing left to do.
       AppOnExit();
+      // (a campaign chosen in the menus: this process, started again with it)
+      PlatformRelaunchPending();
 #if defined(__APPLE__)
       // Nothing of ours is left to tear down, and the system frameworks the
       // ray tracer loads (MetalFX, MPSGraph) abort in their own static

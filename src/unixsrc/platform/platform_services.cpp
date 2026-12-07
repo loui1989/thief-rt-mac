@@ -564,6 +564,13 @@ BOOL PlatformRunProcess(const char *, const char *const *, int, const char *,
    return FALSE;
 }
 
+namespace
+{
+std::vector<std::string> g_relaunchArgs;
+std::string g_relaunchDirectory;
+bool g_relaunchPending = false;
+}
+
 BOOL PlatformRelaunchSelf(const char *const *arguments, int argument_count,
                           const char *working_directory)
 {
@@ -578,26 +585,44 @@ BOOL PlatformRelaunchSelf(const char *const *arguments, int argument_count,
    char executable[4096];
    if (!PlatformExecutablePath(executable, sizeof(executable)))
       return FALSE;
-
-   const pid_t child = fork();
-   if (child < 0)
-      return FALSE;
-   if (child == 0)
-   {
-      if (working_directory && working_directory[0] &&
-          chdir(working_directory) != 0)
-         _exit(126);
-      std::vector<char *> argv;
-      argv.reserve((size_t)argument_count + 2);
-      argv.push_back(executable);
-      for (int i = 0; i < argument_count; ++i)
-         argv.push_back(const_cast<char *>(arguments && arguments[i]
-                                          ? arguments[i] : ""));
-      argv.push_back(nullptr);
-      execv(executable,argv.data());
-      _exit(127);
-   }
+   // Not a second process started beside this one (it opened its window while
+   // this one was still closing, and was a child of it): this process,
+   // replaced by the new start once the engine has shut down (the quit that
+   // follows: PlatformRelaunchPending)
+   g_relaunchArgs.clear();
+   g_relaunchArgs.push_back(executable);
+   for (int i = 0; i < argument_count; ++i)
+      g_relaunchArgs.push_back(arguments && arguments[i] ? arguments[i] : "");
+   g_relaunchDirectory = working_directory ? working_directory : "";
+   g_relaunchPending = true;
    return TRUE;
+#endif
+}
+
+void PlatformRelaunchPending(void)
+{
+#if !defined(__ANDROID__)
+   if (!g_relaunchPending)
+      return;
+   g_relaunchPending = false;
+   if (!g_relaunchDirectory.empty() && chdir(g_relaunchDirectory.c_str()) != 0)
+      return;
+   std::vector<char *> argv;
+   for (std::string &a : g_relaunchArgs)
+      argv.push_back(&a[0]);
+   argv.push_back(nullptr);
+   // (a test run's script: the one for after the relaunch, if given)
+   if (getenv("THIEF_TEST_SCRIPT")) {
+      const char *after = getenv("THIEF_TEST_SCRIPT_AFTER_RELAUNCH");
+      if (after && after[0])
+         setenv("THIEF_TEST_SCRIPT", after, 1);
+      else
+         unsetenv("THIEF_TEST_SCRIPT");
+      unsetenv("THIEF_TEST_SCRIPT_AFTER_RELAUNCH");
+   }
+   fflush(nullptr);
+   // (the descriptors the engine opened closed with it; the log's kept)
+   execv(argv[0], argv.data());
 #endif
 }
 

@@ -329,8 +329,74 @@ std::string slot_save_path(int slot)
    return buf;
 }
 
+// A saved game's campaign so far (its quest data: the campaign's, QUEST_CMP,
+// the missions before -- DarkStatFinishMission -- and the mission's,
+// QUEST_DB, the one it is in)
+namespace
+{
+struct sSaveQVar
+{
+   char name[64];
+   int value;
+};
+
+void read_quest_block(ITagFile* file, const char* tagName, std::vector<sSaveQVar>& out)
+{
+   TagFileTag tag;
+   memset(&tag, 0, sizeof(tag));
+   strncpy(tag.label, tagName, sizeof(tag.label) - 1);
+   TagVersion v = {0, 1};
+   if (FAILED(file->OpenBlock(&tag, &v)))
+      return;
+   for (;;) {
+      int len = 0, value = 0;
+      if (file->Read((char*)&len, sizeof(len)) != sizeof(len) || len <= 0 || len > 1024)
+         break;
+      std::string name(size_t(len), '\0');
+      if (file->Read(&name[0], len) != len || file->Read((char*)&value, sizeof(value)) != sizeof(value))
+         break;
+      sSaveQVar q;
+      memset(&q, 0, sizeof(q));
+      strncpy(q.name, name.c_str(), sizeof(q.name) - 1);
+      q.value = value;
+      out.push_back(q);
+   }
+   file->CloseBlock();
+}
+
+int qvar(const std::vector<sSaveQVar>& vars, const char* name)
+{
+   for (const sSaveQVar& q : vars)
+      if (!strcasecmp(q.name, name))
+         return q.value;
+   return 0;
+}
+
+kexui::ThiefSaveStats save_stats(ITagFile* file, int simTime)
+{
+   std::vector<sSaveQVar> camp, miss;
+   read_quest_block(file, "QUEST_CMP", camp);
+   read_quest_block(file, "QUEST_DB", miss);
+   kexui::ThiefSaveStats t;
+   memset(&t, 0, sizeof(t));
+   // (the mission it is in: its own so far, its time the save's)
+   t.time = qvar(camp, "DrSCmTime") + simTime;
+   t.loot = qvar(camp, "DrSCmLoot") + qvar(miss, "TOTAL_LOOT");
+   t.spent = qvar(camp, "DrSCmSpent");
+   t.kills = qvar(camp, "DrSCmKills") + qvar(miss, "DrSKills");
+   t.knockouts = qvar(camp, "DrSCmKnock") + qvar(miss, "DrSKnockout");
+   t.dealt = qvar(camp, "DrSCmDmgDeal") + qvar(miss, "DrSDmgDealt");
+   t.taken = qvar(camp, "DrSCmDmgTake") + qvar(miss, "DrSDmgTaken");
+   t.lockpick = qvar(camp, "DrSCmLockPk") + qvar(miss, "DrSLockPick");
+   t.pickpocket = qvar(camp, "DrSCmPocket") + qvar(miss, "DrSPocketOK");
+   t.aerials = qvar(camp, "DrSCmAerial") + qvar(miss, "DrSAerials");
+   return t;
+}
+} // namespace
+
 int thief_refresh_save_slots(lua_State*)
 {
+   std::vector<kexui::ThiefSaveStats> stats;
    std::vector<int> slots, exists, times, stamps, diffs;
    std::vector<std::string> missions;
    int recent = -1;
@@ -340,10 +406,10 @@ int thief_refresh_save_slots(lua_State*)
       struct stat st;
       bool there = stat(path.c_str(), &st) == 0;
       char desc[256] = "";
+      ITagFile* file = nullptr;
       if (there) {
-         ITagFile* file = TagFileOpen(path.c_str(), kTagOpenRead);
+         file = TagFileOpen(path.c_str(), kTagOpenRead);
          there = file && DarkLoadGameDescription(file, desc, sizeof(desc));
-         SafeRelease(file);
       }
       int simTime = 0, diff = 0, mission = 0;
       if (there) {
@@ -357,6 +423,14 @@ int thief_refresh_save_slots(lua_State*)
             fclose(f);
          }
       }
+      {
+         kexui::ThiefSaveStats t;
+         memset(&t, 0, sizeof(t));
+         if (there && file)
+            t = save_stats(file, simTime);
+         stats.push_back(t);
+      }
+      SafeRelease(file);
       slots.push_back(slot);
       exists.push_back(there ? 1 : 0);
       missions.push_back(there ? (mission > 0 ? mission_title(mission) : std::string(desc)) : std::string());
@@ -372,7 +446,7 @@ int thief_refresh_save_slots(lua_State*)
    for (const std::string& m : missions)
       names.push_back(m.c_str());
    kexui::ThiefSetSaves(int(slots.size()), slots.data(), exists.data(), names.data(), times.data(), stamps.data(),
-                        diffs.data(), recent);
+                        diffs.data(), recent, stats.data());
    return 0;
 }
 

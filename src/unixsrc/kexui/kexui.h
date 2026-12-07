@@ -125,8 +125,14 @@ void SetPortOptions(const char *title, PortRowCount count, PortRowText label, Po
                     PortRowChange change);
 // Saved games (thief_save): the slots shown, 0-14 and 15 the quick save;
 // recent: the index (into these) of the newest, -1 for none.
+// stats: each slot's campaign so far (NULL: none known)
+struct ThiefSaveStats
+{
+   int time, loot, spent, kills, knockouts, dealt, taken, lockpick, pickpocket, aerials;
+};
 void ThiefSetSaves(int count, const int *slots, const int *exists, const char *const *missions,
-                   const int *simTimes, const int *timestamps, const int *difficulties, int recent);
+                   const int *simTimes, const int *timestamps, const int *difficulties, int recent,
+                   const ThiefSaveStats *stats = nullptr);
 int ThiefSelectedSlot();
 // The mission's objectives (thief_goals): state 0 to do, 1 done, 2 not
 // needed, 3 failed.

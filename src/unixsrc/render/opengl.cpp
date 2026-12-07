@@ -3136,14 +3136,11 @@ void draw_load_bar(float fraction)
       // back the empty, grey world it has before a mission is up.)
       const bool scene = g_scene;
       g_scene = false;
-      const bool shown = DarkRenderPresentMovieFrame(g_uiFrame, g_uiFrameW, g_uiFrameH, g_uiFrameW * 4);
-#ifdef DARK_RT
-      if (!g_rt)
-#endif
-      if (shown) {
-         g_presentPending = true;
-         swap_presented_frame();
-      }
+      // (it swaps itself: a second swap here put up the buffer before it --
+      // the loading page and the menu's last picture by turns, the frame
+      // counter drawn over the stale one: flickering through the load)
+      if (DarkRenderPresentMovieFrame(g_uiFrame, g_uiFrameW, g_uiFrameH, g_uiFrameW * 4))
+         g_presentPending = false;
       g_scene = scene;
       return;
    }

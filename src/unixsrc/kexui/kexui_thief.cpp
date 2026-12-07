@@ -677,7 +677,8 @@ void ThiefSetCampaign(int count, const int *missions, const char *const *titles)
 }
 
 void ThiefSetSaves(int count, const int *slots, const int *exists, const char *const *missions,
-                   const int *simTimes, const int *timestamps, const int *difficulties, int recent)
+                   const int *simTimes, const int *timestamps, const int *difficulties, int recent,
+                   const ThiefSaveStats *stats)
 {
    g_slots.clear();
    for (int i = 0; i < count; ++i) {
@@ -691,6 +692,19 @@ void ThiefSetSaves(int count, const int *slots, const int *exists, const char *c
       s.timestamp = timestamps ? timestamps[i] : 0;
       // (an empty slot shows no difficulty)
       s.difficulty = !s.exists ? -1 : difficulties ? difficulties[i] : 0;
+      if (stats && s.exists) {
+         const ThiefSaveStats &t = stats[i];
+         s.camp_time = t.time;
+         s.camp_loot = t.loot;
+         s.camp_money_spent = t.spent;
+         s.camp_kills = t.kills;
+         s.camp_knockouts = t.knockouts;
+         s.camp_damage_dealt = t.dealt;
+         s.camp_damage_taken = t.taken;
+         s.camp_lock_pick = t.lockpick;
+         s.camp_pick_pocket = t.pickpocket;
+         s.camp_aerials = t.aerials;
+      }
       g_slots.push_back(s);
    }
    g_recentIndex = recent;

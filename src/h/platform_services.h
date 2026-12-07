@@ -131,6 +131,10 @@ EXTERN BOOL PlatformRunProcess(const char *executable,
 EXTERN BOOL PlatformRelaunchSelf(const char *const *arguments,
                                  int argument_count,
                                  const char *working_directory);
+// (Unix: the relaunch is the process itself, replaced once the engine is shut
+// down -- the same window place, no second copy running while the first
+// closes; called at the end of the quit, returns only if it failed)
+EXTERN void PlatformRelaunchPending(void);
 // Converts Windows separators and resolves an existing path component by
 // component. Exact spelling always wins; on case-sensitive hosts, a unique
 // ASCII case-insensitive match is used only when the exact component is

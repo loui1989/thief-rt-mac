@@ -227,6 +227,7 @@ protected:
    invRendState* mpSelState; 
    ObjID mContainers[kNumRegions]; 
    int mCash; // how much money you got...
+   int mStartCash = 0; // (and had, before the shop)
    BOOL drewblank;  //if the last description we drew was the blank one.
 
    // separate copy of the "clear" string
@@ -461,6 +462,7 @@ void cLoadout::BuildContainers()
    int bonus = 0; 
    config_get_int("cash_bonus",&bonus);
    mCash += bonus; 
+   mStartCash = mCash; 
 }
 
 void cLoadout::DestroyContainers()
@@ -473,6 +475,12 @@ void cLoadout::DestroyContainers()
 
    AutoAppIPtr(QuestData); 
    pQuestData->Set(MONEY_QVAR,mCash); 
+   // (the campaign's money spent, for the Remastered menus' stats)
+   if (mStartCash > mCash)
+   {
+      extern void DarkStatCampaignAdd(const char *StatName, int val);
+      DarkStatCampaignAdd("DrSCmSpent",mStartCash - mCash); 
+   }
 }
 
 

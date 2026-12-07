@@ -82,6 +82,11 @@ void _DarkStatIntSet(const char *StatName, int val, BOOL campaign)
    stat_track(("Stat %s set to %d, now %d\n",StatName,val,pQuestData->Get(StatName)));
 }
 
+void DarkStatCampaignAdd(const char *StatName, int val)
+{
+   _DarkStatIntAdd(StatName,val,TRUE);
+}
+
 void DarkStatIntAdd(const char *StatName, int val)
 {
    _DarkStatIntAdd(StatName,val,FALSE);
@@ -111,6 +116,11 @@ void DarkStatFinishMission(void)
    _DarkStatIntAdd(kDarkStatCampDamageDealt,_DarkStatIntGet(kDarkStatDamageDealt),TRUE);
    _DarkStatIntAdd(kDarkStatCampDamageTaken,_DarkStatIntGet(kDarkStatDamageTaken),TRUE);
    _DarkStatIntAdd(kDarkStatCampKills,_DarkStatIntGet(kDarkStatKills),TRUE);
+   // (the Remastered menus' campaign stats besides: a saved game's, drkkexui.cpp)
+   _DarkStatIntAdd("DrSCmKnock",_DarkStatIntGet(kDarkStatKnockouts),TRUE);
+   _DarkStatIntAdd("DrSCmLockPk",_DarkStatIntGet(kDarkStatLockPick),TRUE);
+   _DarkStatIntAdd("DrSCmPocket",_DarkStatIntGet(kDarkStatPickPocket),TRUE);
+   _DarkStatIntAdd("DrSCmAerial",_DarkStatIntGet(kDarkStatAerials),TRUE);
 
    // just to test
 #ifdef PLAYTEST
