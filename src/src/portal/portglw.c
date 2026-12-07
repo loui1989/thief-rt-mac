@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 
 #include <lg.h>
 #include <dev2d.h>
@@ -410,6 +411,15 @@ static int glw_build(void)
 }
 
 // ---- a frame ---------------------------------------------------------------------
+static double glw_now(void)
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+static double g_t_lm, g_t_runs, g_t_draw;
+static int g_n_lm, g_n_frames, g_n_draws;
+
 // the camera: world to view space (rows x, y, z: 4 each), from r3d's own
 // transform of points
 static void glw_camera(float cam[12])
@@ -454,6 +464,7 @@ void portal_glw_frame(const int *cells, int ncells)
          return;
    }
 
+   double t0 = glw_now(), t1, t2;
    // the light maps that changed: their animated lights, a moving light's
    for (i = 0; i < ncells; ++i) {
       const int c = cells[i];
@@ -469,12 +480,16 @@ void portal_glw_frame(const int *cells, int ncells)
          if (s->page < 0 || !(r->poly_list[p].flags & RENDER_GL_BUFFERED))
             continue;
          lt = &r->light_list[p];
-         if ((lt->anim_light_bitmask & changed) || lt->dynamic_light || s->was_dynamic)
+         if ((lt->anim_light_bitmask & changed) || lt->dynamic_light || s->was_dynamic) {
             glw_put_lightmap(r, lt, s);
+            ++g_n_lm;
+         }
          s->was_dynamic = lt->dynamic_light != NULL;
       }
    }
 
+   t1 = glw_now();
+   g_t_lm += t1 - t0;
    // the cells' runs, by texture and page
    for (i = 0; i < ncells; ++i) {
       const int c = cells[i];
@@ -540,6 +555,8 @@ void portal_glw_frame(const int *cells, int ncells)
       }
    }
 
+   t2 = glw_now();
+   g_t_runs += t2 - t1;
    glw_camera(cam);
    // (sx = x * k / z + x_off, in 16.16: in the projection space x comes
    // scaled already, k 1; else k is x_prj)
@@ -596,4 +613,18 @@ void portal_glw_frame(const int *cells, int ncells)
    }
    RenderBackendWorldEnd();
    portal_glw_drawing = 1;
+   g_t_draw += glw_now() - t2;
+   g_n_draws += nused;
+   if (++g_n_frames >= 300) {
+      static int s_log = -1;
+      if (s_log < 0)
+         s_log = getenv("DARK_GL_WORLD_LOG") != NULL;
+      if (s_log)
+         fprintf(stderr, "GLW: per frame: light maps made %.1f (%.2f ms), runs gathered %.2f ms, %.0f draws %.2f ms; "
+                         "%d cells in view\n",
+                 g_n_lm / (double)g_n_frames, g_t_lm * 1000.0 / g_n_frames, g_t_runs * 1000.0 / g_n_frames,
+                 g_n_draws / (double)g_n_frames, g_t_draw * 1000.0 / g_n_frames, ncells);
+      g_t_lm = g_t_runs = g_t_draw = 0.0;
+      g_n_lm = g_n_frames = g_n_draws = 0;
+   }
 }
