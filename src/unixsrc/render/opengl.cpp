@@ -406,9 +406,14 @@ const char kSceneVertexShader[] =
    "  float sw=2.0/viewportSize.x,sh=2.0/viewportSize.y;\n"
    "  gl_Position=vec4(sw*(mdPrj.x*c.x+mdPrj.y*c.z)-c.z,c.z-sh*(mdPrj.z*c.y+mdPrj.w*c.z),"
         "(2.0*mdDepth.x-1.0)*c.z-2.0*mdDepth.y,c.z);\n"
-   "  vec3 l=vec3(1.0);int li=int(position.y+0.5);\n"
-   "  if(mdDepth.z>0.5&&li>0){l=texelFetch(mdLights,li-1).rgb;if(mdDepth.z<1.5)l=vec3(min(l.r,1.0));"
-        "l=floor(clamp(l*255.0,0.0,255.0))/255.0;}\n"
+   // (as lgd3d: a texture's light 255 * l, a solid polygon's colour * l, to
+   // 8 bits; unlit, the colour as it is)
+   "  vec3 base=vec3(255.0);if(fog>=0.0){float pc=floor(fog+0.5);"
+        "base=vec3(floor(pc/65536.0),mod(floor(pc/256.0),256.0),mod(pc,256.0));}\n"
+   "  vec3 l=base;int li=int(position.y+0.5);\n"
+   "  if(mdDepth.z>0.5&&li>0){vec3 lv=texelFetch(mdLights,li-1).rgb;if(mdDepth.z<1.5)lv=vec3(min(lv.r,1.0));"
+        "l=floor(clamp(base*lv,0.0,255.0));}\n"
+   "  l/=255.0;\n"
    "  float qm=c.z;linearColor=vec4(l,mdAlpha)*qm;linearFog=qm;linearWeight=qm;return;\n"
    " }\n"
    " if(worldMode>0.5){\n"
@@ -4019,12 +4024,15 @@ void *RenderBackendModelCreate(const float *corners, int count)
    glGenBuffers(1, &m->vbo);
    glBindVertexArray(m->vao);
    glBindBuffer(GL_ARRAY_BUFFER, m->vbo);
-   glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(count) * 6 * GLsizeiptr(sizeof(float)), corners, GL_STATIC_DRAW);
+   glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(count) * 7 * GLsizeiptr(sizeof(float)), corners, GL_STATIC_DRAW);
    glEnableVertexAttribArray(0);
-   glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), nullptr);
+   glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 7 * sizeof(float), nullptr);
    glEnableVertexAttribArray(3);
-   glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), reinterpret_cast<const void *>(4 * sizeof(float)));
-   for (GLuint a : {1u, 2u, 4u, 5u})
+   glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, 7 * sizeof(float), reinterpret_cast<const void *>(4 * sizeof(float)));
+   // (a solid polygon's colour, 0xRRGGBB; -1 textured)
+   glEnableVertexAttribArray(2);
+   glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 7 * sizeof(float), reinterpret_cast<const void *>(6 * sizeof(float)));
+   for (GLuint a : {1u, 4u, 5u})
       glDisableVertexAttribArray(a);
    glBindVertexArray(g_sceneVertexArray);
    return m;

@@ -2029,6 +2029,21 @@ int lgd3d_current_alpha(int *blending)
    return lgd3d_iterated_alpha ? -1 : lgd3d_alpha;
 }
 
+// The colour a solid polygon would be drawn now (r3_set_color: the palette's,
+// through the clut), 0xRRGGBB; and the untextured state bound, as a solid
+// polygon's draw binds it (mdgl.cpp)
+unsigned lgd3d_current_color(void)
+{
+   return get_color() & 0xffffff;
+}
+void *lgd3d_world_solid(void)
+{
+   lgd3d_set_texture_level(0);
+   next_id = TDRV_ID_SOLID;
+   prim_setup();
+   return g_ModernWhiteTexture;
+}
+
 // The depth the game's polygons are drawn at (setz, with no bias): z1 - z2 / z
 // (z: the distance along the view), and the screen offset added to their x, y.
 // 0: the depth is not that (no z-buffer: linear, or set by hand)

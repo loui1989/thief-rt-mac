@@ -39,12 +39,18 @@ mdf_pgon_cback md_set_pgon_callback(mdf_pgon_cback func);
 void *lgd3d_world_texture(grs_bitmap *bm, float *uvScale, int *passes);
 int lgd3d_current_depth(float *z1o, float *z2o, float *xoff, float *yoff);
 int lgd3d_current_alpha(int *blending);
+unsigned lgd3d_current_color(void);
+void *lgd3d_world_solid(void);
+extern uchar *lgd3d_clut;
 extern BOOL g_lgd3d;
 extern int r3d_rt_noclip;
 }
 
-// (rendobj.cpp's render_md: an unscaled model of an object, drawn as itself)
+// (rendobj.cpp's render_md: a model of an object, drawn as itself -- or its
+// scaled copy, made again each draw: then the original and the scale)
 extern "C" int g_MdGlAllowed = 0;
+extern "C" const void *g_MdGlOriginal = nullptr;
+extern "C" float g_MdGlScale[3] = {1.0f, 1.0f, 1.0f};
 
 namespace
 {
@@ -57,13 +63,20 @@ struct sMdGlModel
 {
    const mds_model *model = nullptr;
    ulong size = 0;
+   float scale[3] = {1.0f, 1.0f, 1.0f};
+   ushort pgons = 0, verts = 0;
    bool ok = false;
+   int why = 0;
    void *gpu = nullptr;
    std::vector<sMdGlRun> runs;
    int nlights = 0, nnorms = 0;
 };
 
-std::unordered_map<const void *, sMdGlModel *> g_models;
+struct sMdGlList
+{
+   std::vector<sMdGlModel *> v;   // (one a scale)
+};
+std::unordered_map<const void *, sMdGlList *> g_models;
 std::unordered_map<const void *, char> g_texPasses;   // bitmap: 1 none, 2 moving layers
 
 // building: the model's polygons, as its render visits them
@@ -75,8 +88,8 @@ void record_pgon(mds_pgon *p)
 
 struct sCorner
 {
-   float v[6];
-   int slot;
+   float v[7];
+   int slot;   // (-1: solid)
 };
 
 int wanted()
@@ -98,11 +111,15 @@ void build(sMdGlModel *g, mds_model *m, mds_parm parms[])
    md_gl_frame(&points, &stride, &lights, &rgb, &norms, &uvs, &type_and, &type_or, &use_alpha);
    g->model = m;
    g->size = m->mod_size;
+   g->pgons = m->pgons;
+   g->verts = m->verts;
    g->ok = false;
    g->nlights = int((m->norm_off - m->light_off) / sizeof(mds_light));
    g->nnorms = int((m->pgon_off - m->norm_off) / sizeof(mxs_vector));
-   if (m->vcalls > 0 || g->nlights < 0 || g->nnorms <= 0)
+   if (m->vcalls > 0 || g->nlights < 0 || g->nnorms <= 0) {
+      g->why = 1;
       return;
+   }
    // every polygon, as the render visits them (the tree, the parts)
    g_recorded.clear();
    mdf_pgon_cback old = md_set_pgon_callback(record_pgon);
@@ -117,16 +134,35 @@ void build(sMdGlModel *g, mds_model *m, mds_parm parms[])
          seen[p->index] = 1;
       }
       const int type = p->type;
-      if ((type & MD_PGON_PRIM_MASK) != MD_PGON_PRIM_TMAP || p->num < 3)
-         return;   // (a coloured polygon: the whole model the old way)
+      const int prim = type & MD_PGON_PRIM_MASK;
+      if (prim == MD_PGON_PRIM_NONE)
+         continue;
+      if ((prim != MD_PGON_PRIM_TMAP && prim != MD_PGON_PRIM_SOLID) || p->num < 3) {
+         g->why = 2;
+         return;   // (wire: the whole model the old way)
+      }
+      const bool tmap = prim == MD_PGON_PRIM_TMAP;
       const int n = p->num;
       for (int i = 0; i < n; ++i)
-         if (p->verts[i] >= m->verts)
+         if (p->verts[i] >= m->verts) {
+            g->why = 3;
             return;
+         }
       if (use_alpha) {
-         mds_pgon_aux *a = (mds_pgon_aux *)(&p->verts[n * 3]);
-         if (a->mat < m->mats && md_amat(m, a->mat)->trans > 0.0f)
+         mds_pgon_aux *a = (mds_pgon_aux *)(&p->verts[n * (tmap ? 3 : 2)]);
+         if (a->mat < m->mats && md_amat(m, a->mat)->trans > 0.0f) {
+            g->why = 4;
             return;   // (see-through: sorted, the old way)
+         }
+      }
+      // a solid polygon's colour, as its draw would have it
+      float color = -1.0f;
+      if (!tmap) {
+         if ((type & MD_PGON_COLOR_MASK) == MD_PGON_COLOR_PAL)
+            r3_set_color(p->data);
+         else if ((type & MD_PGON_COLOR_MASK) == MD_PGON_COLOR_VCOL && p->data < MD_TAB_SIZE)
+            r3_set_color(mdd_vcolor_tab[p->data]);
+         color = float(lgd3d_current_color());
       }
       const bool lit = (type & MD_PGON_LIGHT_ON) != 0;
       for (int k = 1; k + 1 < n; ++k) {
@@ -134,25 +170,31 @@ void build(sMdGlModel *g, mds_model *m, mds_parm parms[])
          for (int j = 0; j < 3; ++j) {
             const int i = idx[j];
             sCorner c;
-            c.slot = p->data;
+            c.slot = tmap ? p->data : -1;
+            c.v[6] = color;
             c.v[0] = float(p->verts[i]);
             c.v[1] = lit ? float(p->verts[n + i] + 1) : 0.0f;
             c.v[2] = float(p->norm);
             c.v[3] = p->d;
-            const mds_uv &uv = uvs[p->verts[2 * n + i]];
-            c.v[4] = uv.u;
-            c.v[5] = uv.v;
+            if (tmap) {
+               const mds_uv &uv = uvs[p->verts[2 * n + i]];
+               c.v[4] = uv.u;
+               c.v[5] = uv.v;
+            } else
+               c.v[4] = c.v[5] = 0.0f;
             corners.push_back(c);
          }
       }
    }
-   if (corners.empty())
+   if (corners.empty()) {
+      g->why = 5;
       return;
+   }
    std::stable_sort(corners.begin(), corners.end(), [](const sCorner &a, const sCorner &b) { return a.slot < b.slot; });
    std::vector<float> flat;
-   flat.reserve(corners.size() * 6);
+   flat.reserve(corners.size() * 7);
    for (size_t i = 0; i < corners.size(); ++i) {
-      flat.insert(flat.end(), corners[i].v, corners[i].v + 6);
+      flat.insert(flat.end(), corners[i].v, corners[i].v + 7);
       if (g->runs.empty() || g->runs.back().slot != corners[i].slot)
          g->runs.push_back({int(i), 0, corners[i].slot});
       ++g->runs.back().count;
@@ -213,21 +255,53 @@ int draw_inner(mds_model *m, mds_parm parms[])
    if (type_or != 0 || (type_and & (MD_PGON_PRIM_MASK | MD_PGON_COLOR_MASK)) != (MD_PGON_PRIM_MASK | MD_PGON_COLOR_MASK))
       WHY(5);   // (drawn solid or as wire: the editor's)
 
-   sMdGlModel *&g = g_models[m];
-   if (g && (g->model != m || g->size != m->mod_size)) {
-      RenderBackendModelDestroy(g->gpu);
-      delete g;
-      g = nullptr;
+   if (lgd3d_clut)
+      WHY(5);   // (a clut on its colours)
+   // its buffers: the model's own, or (scaled: a copy made each draw) the
+   // original's at this scale
+   const void *key = g_MdGlOriginal ? g_MdGlOriginal : (const void *)m;
+   const float sc0 = g_MdGlOriginal ? g_MdGlScale[0] : 1.0f, sc1 = g_MdGlOriginal ? g_MdGlScale[1] : 1.0f,
+               sc2 = g_MdGlOriginal ? g_MdGlScale[2] : 1.0f;
+   sMdGlList *&list = g_models[key];
+   if (!list)
+      list = new sMdGlList;
+   sMdGlModel *g = nullptr;
+   for (size_t i = 0; i < list->v.size(); ++i) {
+      sMdGlModel *e = list->v[i];
+      if (e->scale[0] == sc0 && e->scale[1] == sc1 && e->scale[2] == sc2) {
+         if ((!g_MdGlOriginal && (e->model != m || e->size != m->mod_size)) || e->pgons != m->pgons ||
+             e->verts != m->verts) {
+            RenderBackendModelDestroy(e->gpu);
+            delete e;
+            list->v.erase(list->v.begin() + i);
+         } else
+            g = e;
+         break;
+      }
    }
    if (!g) {
+      if (list->v.size() >= 16)
+         WHY(6);   // (scaled every which way: the old way)
       g = new sMdGlModel;
+      g->scale[0] = sc0;
+      g->scale[1] = sc1;
+      g->scale[2] = sc2;
       build(g, m, parms);
+      list->v.push_back(g);
+      static int s_log = -1;
+      if (s_log < 0)
+         s_log = getenv("DARK_GL_MODEL_LOG") != nullptr;
+      if (s_log && !g->ok) {
+         static const char *const kBuild[6] = {"", "calls other models", "wire polygons", "bad vertices",
+                                               "see-through materials", "no polygons"};
+         fprintf(stderr, "GLM: model %.8s not from buffers: %s\n", m->name, kBuild[g->why % 6]);
+      }
    }
    if (!g->ok)
       WHY(6);
    // the textures: none with moving layers (those drawn the old way)
    for (const sMdGlRun &r : g->runs) {
-      grs_bitmap *tex = r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
+      grs_bitmap *tex = r.slot >= 0 && r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
       if (!tex)
          continue;
       char &k = g_texPasses[tex];
@@ -269,6 +343,11 @@ int draw_inner(mds_model *m, mds_parm parms[])
                                 (type_and & MD_PGON_LIGHT_ON) ? (rgb ? 2 : 1) : 0, alpha / 255.0f))
       WHY(3);
    for (const sMdGlRun &r : g->runs) {
+      if (r.slot < 0) {
+         lgd3d_world_solid();
+         RenderBackendModelDraw(r.first, r.count, 1.0f, 1.0f);
+         continue;
+      }
       grs_bitmap *tex = r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
       if (!tex)
          continue;
@@ -295,7 +374,10 @@ extern "C" void mdgl_forget(const void *model)
    if (it == g_models.end())
       return;
    if (it->second) {
-      RenderBackendModelDestroy(it->second->gpu);
+      for (sMdGlModel *e : it->second->v) {
+         RenderBackendModelDestroy(e->gpu);
+         delete e;
+      }
       delete it->second;
    }
    g_models.erase(it);

@@ -1449,7 +1449,18 @@ static BOOL render_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
           mds_model *new_md=md_scale_model(NULL,m,rendobjScaleVec,TRUE);
           if (new_md!=NULL)
           {  // NEED TO ADD CACHING CODE/CONTROL HERE
+              // (OpenGL: its buffers the original's, at this scale: mdgl.cpp)
+              extern int g_MdGlAllowed;
+              extern const void *g_MdGlOriginal;
+              extern float g_MdGlScale[3];
+              g_MdGlAllowed = new_md != m;
+              g_MdGlOriginal = m;
+              g_MdGlScale[0] = rendobjScaleVec->x;
+              g_MdGlScale[1] = rendobjScaleVec->y;
+              g_MdGlScale[2] = rendobjScaleVec->z;
               loc_render_model(new_md,parms);
+              g_MdGlAllowed = 0;
+              g_MdGlOriginal = NULL;
               if (new_md!=m)
                   Free(new_md);
           }
