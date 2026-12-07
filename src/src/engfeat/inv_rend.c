@@ -278,7 +278,13 @@ static void render_single_obj(invRendState *us, BOOL bClearZBuffer)
 //         md_fancy_render_model(m,parms);
 
 		 start_ir_stride(!software_back_buffer && g_lgd3d);//zb
-         md_fancy_render_model(m,parms);
+         {
+            // (OpenGL may draw it from its buffers: mdgl.cpp)
+            extern int g_MdGlAllowed;
+            g_MdGlAllowed = !software_back_buffer;
+            md_fancy_render_model(m,parms);
+            g_MdGlAllowed = 0;
+         }
 		 end_ir_stride(); //zb
       }
 

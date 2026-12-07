@@ -385,9 +385,8 @@ const char kSceneVertexShader[] =
    // a model drawn from buffers (modelbuf): its corners' points, lights and
    // normals looked up in this draw's buffers
    "uniform float modelMode;\n"
-   "uniform samplerBuffer mdPoints;\n"
-   "uniform samplerBuffer mdLights;\n"
-   "uniform samplerBuffer mdNorms;\n"
+   "uniform samplerBuffer mdData;\n"
+   "uniform ivec3 mdBase;\n"      // its points', lights', normals' first texel
    "uniform vec4 mdPrj;\n"       // A, B, C, D
    "uniform vec3 mdDepth;\n"     // z1, z2, lighting
    "uniform float mdAlpha;\n"
@@ -399,8 +398,8 @@ const char kSceneVertexShader[] =
    "out vec2 uv1;\n"
    "void main(){\n"
    " if(modelMode>0.5){\n"
-   "  vec3 c=texelFetch(mdPoints,int(position.x+0.5)).xyz;\n"
-   "  float nd=texelFetch(mdNorms,int(position.z+0.5)).x;\n"
+   "  vec3 c=texelFetch(mdData,mdBase.x+int(position.x+0.5)).xyz;\n"
+   "  float nd=texelFetch(mdData,mdBase.z+int(position.z+0.5)).x;\n"
    "  uv0=texcoord0*uvScale0;uv1=vec2(0.0);gl_PointSize=1.0;worldPos=vec4(0.0);\n"
    "  if(nd+position.w<=0.0){gl_Position=vec4(0.0,0.0,-2.0,1.0);linearColor=vec4(0.0);linearFog=0.0;linearWeight=1.0;return;}\n"
    "  float sw=2.0/viewportSize.x,sh=2.0/viewportSize.y;\n"
@@ -411,7 +410,7 @@ const char kSceneVertexShader[] =
    "  vec3 base=vec3(255.0);if(fog>=0.0){float pc=floor(fog+0.5);"
         "base=vec3(floor(pc/65536.0),mod(floor(pc/256.0),256.0),mod(pc,256.0));}\n"
    "  vec3 l=base;int li=int(position.y+0.5);\n"
-   "  if(mdDepth.z>0.5&&li>0){vec3 lv=texelFetch(mdLights,li-1).rgb;if(mdDepth.z<1.5)lv=vec3(min(lv.r,1.0));"
+   "  if(mdDepth.z>0.5&&li>0){vec3 lv=texelFetch(mdData,mdBase.y+li-1).rgb;if(mdDepth.z<1.5)lv=vec3(min(lv.r,1.0));"
         "l=floor(clamp(base*lv,0.0,255.0));}\n"
    "  l/=255.0;\n"
    "  float qm=c.z;linearColor=vec4(l,mdAlpha)*qm;linearFog=qm;linearWeight=qm;return;\n"
@@ -2378,12 +2377,16 @@ const void *tight_texture_pixels(int width, int height, const void *pixels,
    return storage.data();
 }
 
+// (the models' draws' uniforms set their way: modelbuf, below)
+bool g_modelbufUniformsSet = false;
+void modelbuf_uniforms_changed() { g_modelbufUniformsSet = false; }
 bool draw_vertices(GLenum primitive, const sRenderBackendVertex *vertices,
    int count, bool second, int width, int height, bool fog, uint32_t fogColor,
    bool alphaTest, bool transparentBlack = false)
 {
    if (!g_sceneProgram || !vertices || count <= 0 || width <= 0 || height <= 0)
       return false;
+   modelbuf_uniforms_changed();
    glUseProgram(g_sceneProgram);
    glUniform2f(g_viewportUniform, static_cast<float>(width),
       static_cast<float>(height));
@@ -3868,6 +3871,7 @@ void RenderBackendWorldBegin(const float *cam, const float *prj, int frontCCW)
    make();
    upload();
    glUseProgram(g_sceneProgram);
+   modelbuf_uniforms_changed();
    glUniform1f(uWorldMode, 1.0f);
    glUniformMatrix4fv(uWorldToClip, 1, GL_FALSE, worldToClip);
    glUniform2f(g_viewportUniform, static_cast<float>(g_width), static_cast<float>(g_height));
@@ -3971,48 +3975,41 @@ void RenderBackendWorldEnd(void)
 // and the GPU projects and colours them as lgd3d did each polygon.
 namespace modelbuf {
 struct Model { GLuint vao = 0, vbo = 0; int count = 0; SDL_GLContext ctx = nullptr; };
-GLuint g_tbo[3] = {}, g_tex[3] = {};
+// a frame's models' points, lights and normals, one after another (texels:
+// 4 floats each), in a buffer written through and started again when full
+constexpr int kTexels = 1 << 18;   // (4 MB)
+GLuint g_tbo = 0, g_tex = 0;
+int g_at = kTexels;
 SDL_GLContext g_madeFor = nullptr;
-GLint uMode = -1, uPrj = -1, uDepth = -1, uAlpha = -1, uScale = -1;
+GLint uMode = -1, uPrj = -1, uDepth = -1, uAlpha = -1, uScale = -1, uBase = -1;
 bool g_in = false;
-std::vector<float> g_scratch;
+int g_lastBlend = -1, g_lastAlpha = -1;
+float g_lastScale[2] = {-1.0f, -1.0f};
+std::vector<float> g_pack;
 
 bool make()
 {
-   if (g_madeFor == g_context && g_tbo[0])
+   if (g_madeFor == g_context && g_tbo)
       return true;
    g_madeFor = g_context;
-   glGenBuffers(3, g_tbo);
-   glGenTextures(3, g_tex);
-   const GLenum fmt[3] = {GL_RGBA32F, GL_RGBA32F, GL_R32F};
-   for (int i = 0; i < 3; ++i) {
-      glBindBuffer(GL_TEXTURE_BUFFER, g_tbo[i]);
-      glBufferData(GL_TEXTURE_BUFFER, 16, nullptr, GL_STREAM_DRAW);
-      glActiveTexture(GL_TEXTURE8 + i);
-      glBindTexture(GL_TEXTURE_BUFFER, g_tex[i]);
-      glTexBuffer(GL_TEXTURE_BUFFER, fmt[i], g_tbo[i]);
-   }
+   glGenBuffers(1, &g_tbo);
+   glGenTextures(1, &g_tex);
+   glBindBuffer(GL_TEXTURE_BUFFER, g_tbo);
+   glBufferData(GL_TEXTURE_BUFFER, GLsizeiptr(kTexels) * 16, nullptr, GL_STREAM_DRAW);
+   glActiveTexture(GL_TEXTURE8);
+   glBindTexture(GL_TEXTURE_BUFFER, g_tex);
+   glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, g_tbo);
    glActiveTexture(GL_TEXTURE0);
-   glBindBuffer(GL_TEXTURE_BUFFER, 0);
+   g_at = 0;
    glUseProgram(g_sceneProgram);
-   glUniform1i(glGetUniformLocation(g_sceneProgram, "mdPoints"), 8);
-   glUniform1i(glGetUniformLocation(g_sceneProgram, "mdLights"), 9);
-   glUniform1i(glGetUniformLocation(g_sceneProgram, "mdNorms"), 10);
+   glUniform1i(glGetUniformLocation(g_sceneProgram, "mdData"), 8);
    uMode = glGetUniformLocation(g_sceneProgram, "modelMode");
    uPrj = glGetUniformLocation(g_sceneProgram, "mdPrj");
    uDepth = glGetUniformLocation(g_sceneProgram, "mdDepth");
    uAlpha = glGetUniformLocation(g_sceneProgram, "mdAlpha");
    uScale = glGetUniformLocation(g_sceneProgram, "uvScale0");
+   uBase = glGetUniformLocation(g_sceneProgram, "mdBase");
    return uMode >= 0;
-}
-
-void upload(int i, const float *data, int floats)
-{
-   glBindBuffer(GL_TEXTURE_BUFFER, g_tbo[i]);
-   const GLsizeiptr bytes = GLsizeiptr(std::max(floats, 4)) * GLsizeiptr(sizeof(float));
-   glBufferData(GL_TEXTURE_BUFFER, bytes, nullptr, GL_STREAM_DRAW);
-   if (floats > 0)
-      glBufferSubData(GL_TEXTURE_BUFFER, 0, GLsizeiptr(floats) * GLsizeiptr(sizeof(float)), data);
 }
 } // namespace modelbuf
 
@@ -4066,24 +4063,47 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
    batch::flush();
    if (!make())
       return 0;
-   upload(0, points, npoints * 4);
-   upload(1, lights, nlights * 4);
-   upload(2, norms, nnorms);
+   // its data, after the last model's (the buffer started again when full)
+   const int texels = npoints + std::max(nlights, 1) + std::max(nnorms, 1);
+   if (texels > kTexels)
+      return 0;
+   g_pack.resize(size_t(texels) * 4);
+   float *o = g_pack.data();
+   memcpy(o, points, size_t(npoints) * 4 * sizeof(float));
+   o += npoints * 4;
+   if (nlights > 0)
+      memcpy(o, lights, size_t(nlights) * 4 * sizeof(float));
+   o += std::max(nlights, 1) * 4;
+   for (int i = 0; i < nnorms; ++i)
+      o[i * 4] = norms[i];
+   glBindBuffer(GL_TEXTURE_BUFFER, g_tbo);
+   if (g_at + texels > kTexels) {
+      glBufferData(GL_TEXTURE_BUFFER, GLsizeiptr(kTexels) * 16, nullptr, GL_STREAM_DRAW);
+      g_at = 0;
+   }
+   glBufferSubData(GL_TEXTURE_BUFFER, GLintptr(g_at) * 16, GLsizeiptr(texels) * 16, g_pack.data());
    glBindBuffer(GL_TEXTURE_BUFFER, 0);
    glUseProgram(g_sceneProgram);
    glUniform1f(uMode, 1.0f);
+   glUniform3i(uBase, g_at, g_at + npoints, g_at + npoints + std::max(nlights, 1));
+   g_at += texels;
    glUniform4f(uPrj, prj[0], prj[1], prj[2], prj[3]);
    glUniform3f(uDepth, prj[4], prj[5], float(lighting));
    glUniform1f(uAlpha, alpha);
-   glUniform2f(g_viewportUniform, static_cast<float>(g_width), static_cast<float>(g_height));
-   glUniform1f(g_useTexture1Uniform, 0.0f);
-   glUniform1f(g_minLightUniform, g_minLight);
-   glUniform1f(g_fogEnabledUniform, 0.0f);
-   glUniform1f(g_transparentBlackUniform, 0.0f);
-   if (dyn::uEnabled >= 0)
-      glUniform1f(dyn::uEnabled, 0.0f);
-   if (dyn::uNormal >= 0)
-      glUniform1f(dyn::uNormal, 0.0f);
+   if (!g_modelbufUniformsSet) {
+      g_modelbufUniformsSet = true;
+      glUniform2f(g_viewportUniform, static_cast<float>(g_width), static_cast<float>(g_height));
+      glUniform1f(g_useTexture1Uniform, 0.0f);
+      glUniform1f(g_minLightUniform, g_minLight);
+      glUniform1f(g_fogEnabledUniform, 0.0f);
+      glUniform1f(g_transparentBlackUniform, 0.0f);
+      if (dyn::uEnabled >= 0)
+         glUniform1f(dyn::uEnabled, 0.0f);
+      if (dyn::uNormal >= 0)
+         glUniform1f(dyn::uNormal, 0.0f);
+      g_lastBlend = g_lastAlpha = -1;
+      g_lastScale[0] = g_lastScale[1] = -1.0f;
+   }
    glBindVertexArray(m->vao);
    apply_depth_state();
    g_in = true;
@@ -4112,10 +4132,19 @@ void RenderBackendModelDraw(int first, int count, float uScale, float vScale)
          t->mipFilter = true;
       }
    }
-   glUseProgram(g_sceneProgram);
-   apply_blend_state();
-   glUniform1f(g_alphaTestUniform, g_alphaTest ? 1.0f : 0.0f);
-   glUniform2f(uScale, uScale, vScale);
+   if (g_blendMode != g_lastBlend) {
+      g_lastBlend = g_blendMode;
+      apply_blend_state();
+   }
+   if (int(g_alphaTest) != g_lastAlpha) {
+      g_lastAlpha = g_alphaTest;
+      glUniform1f(g_alphaTestUniform, g_alphaTest ? 1.0f : 0.0f);
+   }
+   if (uScale != g_lastScale[0] || vScale != g_lastScale[1]) {
+      g_lastScale[0] = uScale;
+      g_lastScale[1] = vScale;
+      glUniform2f(uScale, uScale, vScale);
+   }
    glDrawArrays(GL_TRIANGLES, first, count);
    ++perf::g_draws;
 }
@@ -4126,13 +4155,12 @@ void RenderBackendModelEnd(void)
    if (!g_in)
       return;
    g_in = false;
-   glUseProgram(g_sceneProgram);
    glUniform1f(uMode, 0.0f);
    glBindVertexArray(g_sceneVertexArray);
-   bind_texture(0, static_cast<Texture *>(g_textures[0]));
 }
 
 int RenderBackendCapturingObjects(void) { return dyn::g_collect ? 1 : 0; }
+
 
 namespace { std::vector<float> g_lavaLights; }   // x, y, z, area (feet)
 void RenderBackendSetLavaLights(const float *xyza, int count)
