@@ -1623,11 +1623,24 @@ void topological_sort(ObjVisibleID *obj_list, int n)
 
 extern bool obj_dealt[];  // HACK: need real object dealt flags
 extern bool obj_hide[];   // HACK
+#ifdef DARK_RT
+#include <time.h>
+// (the performance log's: seconds drawing the objects, summed until it takes them)
+double g_PortalObjectSeconds;
+#endif
 void core_render_object(ObjVisibleID id, uchar *clut)
 {
+#ifdef DARK_RT
+   struct timespec a_, b_;
+   clock_gettime(CLOCK_MONOTONIC, &a_);
+#endif
    if (!obj_hide[vis_objs[id].obj])
       portal_render_object(vis_objs[id].obj, clut, vis_objs[id].fragment);
    obj_dealt[vis_objs[id].obj] = 0;
+#ifdef DARK_RT
+   clock_gettime(CLOCK_MONOTONIC, &b_);
+   g_PortalObjectSeconds += (double)(b_.tv_sec - a_.tv_sec) + (double)(b_.tv_nsec - a_.tv_nsec) * 1e-9;
+#endif
 }
 
 extern long (*portal_get_time)(void);

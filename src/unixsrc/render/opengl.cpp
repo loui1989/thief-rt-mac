@@ -2137,13 +2137,33 @@ void draw()
 }
 } // namespace glpanel
 
+#ifdef DARK_RT
+extern "C" double g_PortalPartSeconds[6];
+extern "C" double g_PortalObjectSeconds;
+#endif
 void perf::log_line()
 {
    static clk::time_point s_at;
+   static int s_frames = 0;
+   ++s_frames;
    const auto now = clk::now();
    if (now - s_at < std::chrono::seconds(3))
       return;
    s_at = now;
+#ifdef DARK_RT
+   if (!g_rt && s_frames > 0) {
+      // where the game's view spends its drawing (portal.c)
+      const double k = 1000.0 / s_frames;
+      fprintf(stderr, "OpenGL: the game's view (ms per frame): finding the cells %.2f, sorting them and their objects %.2f, "
+                      "light maps %.2f, drawing them %.2f (of it the objects %.2f), after them %.2f\n",
+              g_PortalPartSeconds[0] * k, g_PortalPartSeconds[1] * k, g_PortalPartSeconds[2] * k,
+              g_PortalPartSeconds[3] * k, g_PortalObjectSeconds * k, g_PortalPartSeconds[4] * k);
+      for (double &d : g_PortalPartSeconds)
+         d = 0;
+      g_PortalObjectSeconds = 0;
+   }
+#endif
+   s_frames = 0;
    int dw = 0, dh = 0;
    window_drawable_size(dw, dh);
    {
