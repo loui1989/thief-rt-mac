@@ -163,30 +163,55 @@ void build(sMdGlModel *g, mds_model *m, mds_parm parms[])
 
 std::vector<float> g_points, g_lights;
 
+// (DARK_GL_MODEL_LOG: what was drawn which way)
+int g_why[8], g_calls;
+const char *const kWhy[8] = {"from buffers", "not allowed", "path tracer / capture", "depth", "see-through",
+                             "drawn solid", "not buffered", "moving layers"};
+int draw_inner(mds_model *m, mds_parm parms[]);
 int draw(mds_model *m, mds_parm parms[])
 {
-   if (!g_MdGlAllowed || !wanted() || !g_lgd3d || r3d_rt_noclip)
-      return 0;
+   static int s_log = -1;
+   if (s_log < 0)
+      s_log = getenv("DARK_GL_MODEL_LOG") != nullptr;
+   const int r = draw_inner(m, parms);
+   if (s_log && ++g_calls >= 3000) {
+      fprintf(stderr, "GLM:");
+      for (int i = 0; i < 8; ++i)
+         if (g_why[i])
+            fprintf(stderr, " %s %d", kWhy[i], g_why[i]);
+      fprintf(stderr, " (of %d)\n", g_calls);
+      memset(g_why, 0, sizeof(g_why));
+      g_calls = 0;
+   }
+   return r;
+}
+#define WHY(n) do { ++g_why[n]; return 0; } while (0)
+int draw_inner(mds_model *m, mds_parm parms[])
+{
+   if (!g_MdGlAllowed || !wanted() || !g_lgd3d)
+      WHY(1);
+   if (r3d_rt_noclip)
+      WHY(2);
 #ifdef DARK_RT
    if (RenderRTActive())
-      return 0;
+      WHY(2);
 #endif
    if (RenderBackendCapturingObjects() || r3d_glob.cur_space == R3_LINEAR_SPACE)
-      return 0;
+      WHY(2);
    float prj[6], xo, yo;
    if (!lgd3d_current_depth(&prj[4], &prj[5], &xo, &yo))
-      return 0;
+      WHY(3);
    int blending = 0;
    const int alpha = lgd3d_current_alpha(&blending);
    if (alpha < 0 || blending)
-      return 0;   // (see-through: sorted, the old way)
+      WHY(4);   // (see-through: sorted, the old way)
    const void *points;
    int stride, rgb, type_and, type_or, use_alpha;
    const float *lights, *norms;
    const mds_uv *uvs;
    md_gl_frame(&points, &stride, &lights, &rgb, &norms, &uvs, &type_and, &type_or, &use_alpha);
    if (type_or != 0 || (type_and & (MD_PGON_PRIM_MASK | MD_PGON_COLOR_MASK)) != (MD_PGON_PRIM_MASK | MD_PGON_COLOR_MASK))
-      return 0;   // (drawn solid or as wire: the editor's)
+      WHY(5);   // (drawn solid or as wire: the editor's)
 
    sMdGlModel *&g = g_models[m];
    if (g && (g->model != m || g->size != m->mod_size)) {
@@ -199,7 +224,7 @@ int draw(mds_model *m, mds_parm parms[])
       build(g, m, parms);
    }
    if (!g->ok)
-      return 0;
+      WHY(6);
    // the textures: none with moving layers (those drawn the old way)
    for (const sMdGlRun &r : g->runs) {
       grs_bitmap *tex = r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
@@ -213,7 +238,7 @@ int draw(mds_model *m, mds_parm parms[])
          k = passes ? 2 : 1;
       }
       if (k == 2)
-         return 0;
+         WHY(7);
    }
 
    // this frame's: the points as the view has them, the lights, the faces
@@ -242,7 +267,7 @@ int draw(mds_model *m, mds_parm parms[])
    prj[3] = (r3d_glob.y_off + 0x8000) / 65536.0f + yo;
    if (!RenderBackendModelBegin(g->gpu, g_points.data(), m->verts, g_lights.data(), g->nlights, norms, g->nnorms, prj,
                                 (type_and & MD_PGON_LIGHT_ON) ? (rgb ? 2 : 1) : 0, alpha / 255.0f))
-      return 0;
+      WHY(3);
    for (const sMdGlRun &r : g->runs) {
       grs_bitmap *tex = r.slot < MD_TAB_SIZE ? mdd_vtext_tab[r.slot] : nullptr;
       if (!tex)
@@ -253,6 +278,7 @@ int draw(mds_model *m, mds_parm parms[])
          RenderBackendModelDraw(r.first, r.count, sc[0], sc[1]);
    }
    RenderBackendModelEnd();
+   ++g_why[0];
    return 1;
 }
 
