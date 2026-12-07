@@ -3841,7 +3841,11 @@ void RenderBackendWorldBegin(const float *cam, const float *prj, int frontCCW)
    glEnable(GL_DEPTH_TEST);
    glDepthFunc(GL_LEQUAL);
    glDepthMask(GL_TRUE);
-   glEnable(GL_CULL_FACE);
+   static const bool s_noCull = getenv("DARK_GL_WORLD_NOCULL") != nullptr;
+   if (s_noCull)
+      glDisable(GL_CULL_FACE);
+   else
+      glEnable(GL_CULL_FACE);
    glCullFace(GL_BACK);
    glFrontFace(frontCCW ? GL_CCW : GL_CW);
    g_in = true;

@@ -386,7 +386,7 @@ static int glw_build(void)
       free(verts);
       glw_free();
       g_failed = 1;
-      mprintf("OpenGL: the world from buffers could not be set up: drawn a polygon at a time\n");
+      fprintf(stderr, "OpenGL: the world from buffers could not be set up: drawn a polygon at a time\n");
       return 0;
    }
    free(verts);
@@ -403,7 +403,7 @@ static int glw_build(void)
       }
    }
    g_built = 1;
-   mprintf("OpenGL: the world from buffers: %d polygons (%d triangles) in %d runs, %d light maps in %d page(s) of %d; "
+   fprintf(stderr, "OpenGL: the world from buffers: %d polygons (%d triangles) in %d runs, %d light maps in %d page(s) of %d; "
            "%d polygons the old way (water, sky, moving)\n",
            polys, nverts / 3, nruns, lms, g_pages, GLW_PAGE, old_way);
    return 1;
@@ -549,6 +549,32 @@ void portal_glw_frame(const int *cells, int ncells)
    prj[5] = z2;
    det = cam[0] * (cam[5] * cam[10] - cam[6] * cam[9]) - cam[1] * (cam[4] * cam[10] - cam[6] * cam[8]) +
          cam[2] * (cam[4] * cam[9] - cam[5] * cam[8]);
+   // (DARK_GL_WORLD_LOG: a point of the world, by the game's projection and
+   // by the buffers', once a few seconds)
+   {
+      static int s_log = -1, s_frame = 0;
+      if (s_log < 0)
+         s_log = getenv("DARK_GL_WORLD_LOG") != NULL;
+      if (s_log && (s_frame++ % 300) == 0 && g_runs && g_runs[g_cell_run_first[cells[0]]].count > 0 &&
+          g_cell_run_first[cells[0]] < g_cell_run_first[cells[0] + 1]) {
+         PortalCell *r = WR_CELL(cells[0]);
+         mxs_vector w = r->vpool[r->vertex_list[0]];
+         r3s_point pt;
+         float c[3];
+         int j;
+         r3_start_block();
+         r3_set_clipmode(R3_NO_CLIP);
+         r3_transform_block(1, &pt, &w);
+         r3_end_block();
+         for (j = 0; j < 3; ++j)
+            c[j] = cam[j * 4] * w.x + cam[j * 4 + 1] * w.y + cam[j * 4 + 2] * w.z + cam[j * 4 + 3];
+         fprintf(stderr, "GLW: point %.1f %.1f %.1f: game's camera %.2f %.2f %.2f screen %.2f %.2f; ours %.2f %.2f %.2f "
+                         "screen %.2f %.2f depth %.4f (det %.2f, prj %.1f %.1f %.1f %.1f %.3f %.3f)\n",
+                 w.x, w.y, w.z, pt.p.x, pt.p.y, pt.p.z, pt.grp.sx / 65536.0f, pt.grp.sy / 65536.0f, c[0], c[1], c[2],
+                 prj[0] * c[0] / c[2] + prj[1], prj[2] * c[1] / c[2] + prj[3], z1 - z2 / c[2], det, prj[0], prj[1],
+                 prj[2], prj[3], z1, z2);
+      }
+   }
    {
       static int s_flip = -1;
       if (s_flip < 0)
