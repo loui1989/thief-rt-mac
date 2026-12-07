@@ -2403,14 +2403,6 @@ void flush()
    draw_vertices(GL_TRIANGLES, g_verts.data(), int(g_verts.size()), g_key.second, g_width, g_height, g_key.fog,
                  g_key.fogColor, g_key.alpha);
    g_verts.clear();
-   // the GPU given its work as it comes (not all at the frame's end): the
-   // frame's end waits for it (MetalFX's upscaling: glFinish) -- 2.5 ms of
-   // a frame's 14 in The Tarnished Mirror's harbour
-   static int s_sinceFlush = 0;
-   if (++s_sinceFlush >= 200) {
-      s_sinceFlush = 0;
-      glFlush();
-   }
 }
 
 // (what parts draws, for the log: textures, lightmaps, blend, depth, fog, alpha test, other)
