@@ -704,6 +704,9 @@ void portal_render_water_polys(int n)
 
 extern BOOL bRenderNewSky;
 
+extern int portal_drawing_water_surface;            // (portdraw.c)
+extern int portal_untextured_water_texture(void);   // (portal.c)
+
 static bool is_new_sky_surface(ushort texture_id)
 {
    // Portal traversal treats both texture zero and the reserved legacy-sky
@@ -736,20 +739,25 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
    scale_info info;
    bool motion, post_clip_uv, zsky = FALSE;
    bool star_sky;
+   int water_sub;
 
    n = poly->num_vertices;
    AssertMsg (n <= MAX_VERT, "draw_surface: too many vertices.");
 
    hw.tex = portal_get_texture(render->texture_id);
    hw.lm = NULL;
-
+   water_sub = portal_drawing_water_surface && is_new_sky_surface(render->texture_id) &&
+       portal_untextured_water_texture() >= 0;
+   if (water_sub)
+      hw.tex = portal_get_texture(portal_untextured_water_texture());
+   else
    if (bRenderNewSky && (!hw.tex || is_new_sky_surface(render->texture_id)))
    {
       END_PROF;
       return;
    }
 
-   star_sky = !bRenderNewSky &&
+   star_sky = !bRenderNewSky && !water_sub &&
       portal_is_star_sky_texture(render->texture_id);
    if (star_sky && render->texture_id == 0)
       hw.tex = portal_get_texture(portal_sky_id);
@@ -780,7 +788,17 @@ void draw_surface_lgd3d(PortalPolygonCore *poly, PortalPolygonRenderInfo *render
       u2 = mx_mag2_vec(p_uvec);
       v2 = mx_mag2_vec(p_vvec);
 
-      if (uv == 0.0) {
+      if (u2 < 1e-8f || v2 < 1e-8f) {
+         // no alignment of its own (an untextured water surface, given
+         // the mission's water): a repeat each 4 feet, as the world's
+         for (i=0; i < n; ++i) {
+            mxs_vector *wvec = &cur_pool[r_vertex_list[voff + i]];
+            r3s_phandle p = &cur_ph[r_vertex_list[voff + i]];
+            vlist[i] = p;
+            p->grp.u = wvec->x * 0.25f;
+            p->grp.v = wvec->y * 0.25f;
+         }
+      } else if (uv == 0.0) {
          mxs_vector uvec, vvec;
 
          mx_scale_vec(&uvec, p_uvec, u_scale/u2);
@@ -1113,20 +1131,25 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
    scale_info info;
    bool motion, post_clip_uv, zsky = FALSE;
    bool star_sky;
+   int water_sub;
 
    n = poly->num_vertices;
    AssertMsg (n <= MAX_VERT, "draw_surface: too many vertices.");
 
    hw.tex = portal_get_texture(render->texture_id);
    hw.lm = NULL;
-
+   water_sub = portal_drawing_water_surface && is_new_sky_surface(render->texture_id) &&
+       portal_untextured_water_texture() >= 0;
+   if (water_sub)
+      hw.tex = portal_get_texture(portal_untextured_water_texture());
+   else
    if (bRenderNewSky && (!hw.tex || is_new_sky_surface(render->texture_id)))
    {
       END_PROF;
       return;
    }
 
-   star_sky = !bRenderNewSky &&
+   star_sky = !bRenderNewSky && !water_sub &&
       portal_is_star_sky_texture(render->texture_id);
    if (star_sky && render->texture_id == 0)
       hw.tex = portal_get_texture(portal_sky_id);
@@ -1157,7 +1180,17 @@ void draw_surface_multitexture(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       u2 = mx_mag2_vec(p_uvec);
       v2 = mx_mag2_vec(p_vvec);
 
-      if (uv == 0.0) {
+      if (u2 < 1e-8f || v2 < 1e-8f) {
+         // no alignment of its own (an untextured water surface, given
+         // the mission's water): a repeat each 4 feet, as the world's
+         for (i=0; i < n; ++i) {
+            mxs_vector *wvec = &cur_pool[r_vertex_list[voff + i]];
+            r3s_phandle p = &cur_ph[r_vertex_list[voff + i]];
+            vlist[i] = p;
+            p->grp.u = wvec->x * 0.25f;
+            p->grp.v = wvec->y * 0.25f;
+         }
+      } else if (uv == 0.0) {
          mxs_vector uvec, vvec;
 
          mx_scale_vec(&uvec, p_uvec, u_scale/u2);
@@ -1448,20 +1481,25 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
    scale_info info;
    bool motion, post_clip_uv, zsky = FALSE;
    bool star_sky;
+   int water_sub;
 
    n = poly->num_vertices;
    AssertMsg (n <= MAX_VERT, "draw_surface: too many vertices.");
 
    hw.tex = portal_get_texture(render->texture_id);
    hw.lm = NULL;
-
+   water_sub = portal_drawing_water_surface && is_new_sky_surface(render->texture_id) &&
+       portal_untextured_water_texture() >= 0;
+   if (water_sub)
+      hw.tex = portal_get_texture(portal_untextured_water_texture());
+   else
    if (bRenderNewSky && (!hw.tex || is_new_sky_surface(render->texture_id)))
    {
       END_PROF;
       return;
    }
 
-   star_sky = !bRenderNewSky &&
+   star_sky = !bRenderNewSky && !water_sub &&
       portal_is_star_sky_texture(render->texture_id);
    if (star_sky && render->texture_id == 0)
       hw.tex = portal_get_texture(portal_sky_id);
@@ -1492,7 +1530,17 @@ void draw_surface_texture_only(PortalPolygonCore *poly, PortalPolygonRenderInfo 
       u2 = mx_mag2_vec(p_uvec);
       v2 = mx_mag2_vec(p_vvec);
 
-      if (uv == 0.0) {
+      if (u2 < 1e-8f || v2 < 1e-8f) {
+         // no alignment of its own (an untextured water surface, given
+         // the mission's water): a repeat each 4 feet, as the world's
+         for (i=0; i < n; ++i) {
+            mxs_vector *wvec = &cur_pool[r_vertex_list[voff + i]];
+            r3s_phandle p = &cur_ph[r_vertex_list[voff + i]];
+            vlist[i] = p;
+            p->grp.u = wvec->x * 0.25f;
+            p->grp.v = wvec->y * 0.25f;
+         }
+      } else if (uv == 0.0) {
          mxs_vector uvec, vvec;
 
          mx_scale_vec(&uvec, p_uvec, u_scale/u2);
@@ -1750,7 +1798,17 @@ void draw_surface_lightmap_only(PortalPolygonCore *poly, PortalPolygonRenderInfo
       u2 = mx_mag2_vec(p_uvec);
       v2 = mx_mag2_vec(p_vvec);
 
-      if (uv == 0.0) {
+      if (u2 < 1e-8f || v2 < 1e-8f) {
+         // no alignment of its own (an untextured water surface, given
+         // the mission's water): a repeat each 4 feet, as the world's
+         for (i=0; i < n; ++i) {
+            mxs_vector *wvec = &cur_pool[r_vertex_list[voff + i]];
+            r3s_phandle p = &cur_ph[r_vertex_list[voff + i]];
+            vlist[i] = p;
+            p->grp.u = wvec->x * 0.25f;
+            p->grp.v = wvec->y * 0.25f;
+         }
+      } else if (uv == 0.0) {
          mxs_vector uvec, vvec;
 
          mx_scale_vec(&uvec, p_uvec, u_scale/u2);

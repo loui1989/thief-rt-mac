@@ -120,9 +120,53 @@ extern int stat_num_backface_tests;
 #define MAX_VERT 32
 
   // is there a reason this isn't a bool?
+// A water surface with no texture of its own (texture 0: The Tarnished
+// Mirror's and Black Parade's canals): drawn with the mission's commonest
+// water texture. The game left it a hole onto the sky -- nothing drawn, the
+// canal's bed bare (OpenGL); the path tracer did the same already. -1: none.
+int portal_untextured_water_texture(void)
+{
+   static int s_tex = -1, s_cells = -1;
+   static PortalCell *s_world = NULL;
+   static unsigned short count[65536];
+   int c;
+   if (wr_num_cells <= 0)
+      return -1;
+   if (s_cells == wr_num_cells && s_world == WR_CELL(0))
+      return s_tex;
+   s_cells = wr_num_cells;
+   s_world = WR_CELL(0);
+   s_tex = -1;
+   memset(count, 0, sizeof(count));
+   for (c = 0; c < wr_num_cells; ++c) {
+      PortalCell *r = WR_CELL(c);
+      int p;
+      if (!r)
+         continue;
+      for (p = r->num_polys - r->num_portal_polys; p < r->num_render_polys; ++p) {
+         const int t = r->render_list[p].texture_id;
+         if (!(t == 0 || (t >= DARK_LIMIT_TERRAIN_SKY_FIRST_ID && t < DARK_LIMIT_TERRAIN_LEGACY_ID_SLOTS)) && portal_get_texture(t) && count[t] < 65535) {
+            ++count[t];
+            if (s_tex < 0 || count[t] > count[s_tex])
+               s_tex = t;
+         }
+      }
+   }
+   if (s_tex >= 0)
+      mprintf("Water: untextured water surfaces drawn with texture %d (the mission's commonest)\n", s_tex);
+   return s_tex;
+}
+
+// the surface about to be drawn (check_surface_visible, before each) is a
+// water surface: a cell's portal onto another medium (ptdrawhw.c: one with no
+// texture of its own drawn as the mission's water)
+int portal_drawing_water_surface = 0;
+
 int check_surface_visible(PortalCell *cell, PortalPolygonCore *poly, int voff)
 {
    // evaluate the plane equation for this surface
+   portal_drawing_water_surface = cell->poly_list && poly >= cell->poly_list &&
+      (poly - cell->poly_list) >= cell->num_polys - cell->num_portal_polys;
 
    extern mxs_vector portal_camera_loc;
    int plane = poly->planeid;

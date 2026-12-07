@@ -1318,33 +1318,36 @@ void cResMan::PreferHdTexture(cSearchPath* pPath, const char* const* ppNames, in
 	}
 }
 
-// A fan mission's copy of one of the game's own models (The Black Parade
-// ships 819 of them, byte for byte the original's) is passed over for a mod's
-// -- the Remastered's HD models (mods/thiefee) -- as its textures are
-// (PreferHdTexture). A model the mission changed keeps the mission's. So do
-// the creatures' calibrations (mesh/*.cal) with them, so that an HD creature
-// is laid out by its own.
+// Models for a fan mission not made for the Remastered (no campaigninfo.json:
+// The Black Parade, built on NewDark): the game's own, not a mod's HD ones
+// (mods/thiefee) -- its authors: "it was not remastered", HD models "clash in
+// very obvious ways" (their guards beside the mission's own, no lip-sync).
+// Its textures still take the HD pack's (PreferHdTexture). A mission made
+// for the Remastered (The Tarnished Mirror) uses the mods' as the game does.
+// The same for the creatures' calibrations (mesh/*.cal) with them.
 namespace
 {
 std::mutex g_modelMutex;
-std::unordered_map<std::string, bool> g_modelChoices;   // store path + name -> the mod's
-int g_modelLogged = 0, g_modelTaken = 0;
+int g_modelLogged = 0;
 
-bool ReadAll(IStore* pStore, const char* pName, std::vector<char>& out)
+bool FanMissionRemastered(const std::string& fmRoot)
 {
-	IStoreStream* s = pStore ? pStore->OpenStream(pName, 0) : nullptr;
-	if (!s)
-		return false;
-	const long size = s->GetSize();
-	bool ok = size >= 0 && size < (64 << 20);
-	if (ok)
+	static std::string s_root;
+	static int s_made = -1;
+	std::lock_guard<std::mutex> lock(g_modelMutex);
+	if (s_made < 0 || s_root != fmRoot)
 	{
-		out.resize((size_t)size);
-		ok = size == 0 || s->Read(size, out.data()) == size;
+		s_root = fmRoot;
+		const char* fm = getenv("DARK_FM_PATH");
+		std::string path = std::string(fm ? fm : "") + "/campaigninfo.json";
+		FILE* f = fopen(path.c_str(), "rb");
+		s_made = f != nullptr;
+		if (f)
+			fclose(f);
+		fprintf(stderr, "Models: the fan mission %s for the Remastered: %s\n", s_made ? "is made" : "is not made",
+			s_made ? "the mods' HD models too" : "the game's own models (its textures still the HD pack's)");
 	}
-	s->Close();
-	s->Release();
-	return ok;
+	return s_made == 1;
 }
 } // namespace
 
@@ -1352,63 +1355,45 @@ void cResMan::PreferRemasteredModel(cSearchPath* pPath, const char* const* ppNam
 	const char* pRelPath, const char* pName, IStore** ppStore, IStore** ppCanon, int* pIndex)
 {
 	const char* fm = getenv("DARK_FM_PATH");
-	if (!fm || !fm[0] || getenv("DARK_HD_OVER_FM_OFF"))
+	if (!fm || !fm[0] || getenv("DARK_HD_MODELS_IN_FM"))
 		return;
 	std::string fmRoot = NormalPath(fm);
 	while (!fmRoot.empty() && fmRoot.back() == '/')
 		fmRoot.pop_back();
-	if (!UnderPath(*ppCanon, fmRoot) && !UnderPath(*ppStore, fmRoot))
-		return;   // not the mission's own
+	if (UnderPath(*ppCanon, fmRoot) || UnderPath(*ppStore, fmRoot))
+		return;   // the mission's own
+	if (FanMissionRemastered(fmRoot))
+		return;
 	IStore* stores[8] = {};
 	IStore* canons[8] = {};
 	int idx[8] = {};
 	const int n = pPath->FindEach(ppNames, nNames, pRelPath, stores, canons, idx, 8);
-	int mine = -1, alt = -1;
-	for (int k = 0; k < n && mine < 0; ++k)
-		if (UnderPath(canons[k], fmRoot) || UnderPath(stores[k], fmRoot))
-			mine = k;
-	for (int k = mine + 1; mine >= 0 && k < n && alt < 0; ++k)
-		if (!UnderPath(canons[k], fmRoot) && !UnderPath(stores[k], fmRoot))
-			alt = k;
+	// found in a mod (not the last root, the game's own): the game's instead
 	const int base = n - 1;
-	if (alt >= 0 && mine >= 0 && base > alt)
+	int found = -1;
+	const std::string mine = NormalPath((*ppStore)->GetFullPathName());
+	for (int k = 0; k < n && found < 0; ++k)
+		if (stores[k] == *ppStore || NormalPath(stores[k]->GetFullPathName()) == mine)
+			found = k;
+	if (base > 0 && found >= 0 && found < base)
 	{
-		const std::string key = NormalPath(stores[mine]->GetFullPathName()) + "|" + NormalPath(ppNames[idx[mine]]);
-		int choice = -1;
 		{
 			std::lock_guard<std::mutex> lock(g_modelMutex);
-			auto it = g_modelChoices.find(key);
-			if (it != g_modelChoices.end())
-				choice = it->second ? 1 : 0;
-		}
-		if (choice < 0)
-		{
-			std::vector<char> ours, theirs;
-			choice = ReadAll(stores[mine], ppNames[idx[mine]], ours) && ReadAll(stores[base], ppNames[idx[base]], theirs) &&
-			         ours.size() == theirs.size() && !ours.empty() && !memcmp(ours.data(), theirs.data(), ours.size());
-			std::lock_guard<std::mutex> lock(g_modelMutex);
-			g_modelChoices[key] = choice == 1;
-			if (choice == 1)
-				++g_modelTaken;
-			if (g_modelLogged < 40)
+			if (g_modelLogged < 20)
 			{
 				++g_modelLogged;
-				fprintf(stderr, "Models: %s: %s\n", ppNames[idx[mine]],
-					choice ? "the mod's (the mission's is the game's own, unchanged)" : "the mission's own");
+				fprintf(stderr, "Models: %s: the game's own (not the mod's)\n", ppNames[idx[base]]);
 			}
 		}
-		if (choice == 1)
-		{
-			(*ppStore)->Release();
-			if (*ppCanon)
-				(*ppCanon)->Release();
-			*ppStore = stores[alt];
-			(*ppStore)->AddRef();
-			*ppCanon = canons[alt];
-			if (*ppCanon)
-				(*ppCanon)->AddRef();
-			*pIndex = idx[alt];
-		}
+		(*ppStore)->Release();
+		if (*ppCanon)
+			(*ppCanon)->Release();
+		*ppStore = stores[base];
+		(*ppStore)->AddRef();
+		*ppCanon = canons[base];
+		if (*ppCanon)
+			(*ppCanon)->AddRef();
+		*pIndex = idx[base];
 	}
 	for (int k = 0; k < n; ++k)
 	{
