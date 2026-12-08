@@ -1525,6 +1525,8 @@ static void rt_test_frame(void)
          for (char* ch = start; *ch; ++ch)
             if (*ch == ',')
                *ch = ' ';
+         // (a test run: the player can't be killed while it looks round)
+         gConsoleImmune = TRUE;
          console_rt_test(start);
       }
    }
