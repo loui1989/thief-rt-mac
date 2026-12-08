@@ -6253,7 +6253,11 @@ void perf_frame(double t)
       static const char *kGi[] = {"2 half rate", "1", "2", "1 half rate"};
       fprintf(f, "[%7.1f s] camera (%.1f %.1f %.1f) m  traced %dx%d -> output %dx%d  %s%s  bounces %s  reach %d m  lights tried %d  bloom %d  vsync %d  limit %d fps%s%s\n",
               t - g_perf.start, cam.data[0], cam.data[1], cam.data[2], rw, rh, g_drawableW, g_drawableH,
+#if defined(__APPLE__)
               upscale_name().c_str(), g_cfg.dynres > 0 ? " (dynamic)" : "",
+#else
+              upscale_name().c_str(), "",
+#endif
               kGi[std::clamp(g_cfg.gi, 0, 3)], g_cfg.reach, g_cfg.candidates, int(g_cfg.bloom), int(g_vsync), g_cfg.frameCap,
               g_traceTest ? "  TRACING TEST: " : "", g_traceTest ? kTraceTestNames[std::clamp(g_traceTest, 0, 5)] : "");
       fprintf(f, "  %.1f fps  frame avg %.1f ms  median %.1f  95%% %.1f  worst %.1f\n", n / (t - g_perf.windowStart),
@@ -6542,7 +6546,12 @@ void draw_ui(bool scene)
       render_size(w, h);
       char line[128], line2[192];
       const char *fgTag = frame_gen_on() ? " drawn (x2 shown)" : "";
-      if (g_cfg.dynres > 0 && !frame_gen_on())
+#if defined(__APPLE__)
+      const bool dynShown = g_cfg.dynres > 0 && !frame_gen_on();
+#else
+      const bool dynShown = false;   // (the Metal backend's alone)
+#endif
+      if (dynShown)
          snprintf(line, sizeof(line), "%3.0f fps  %5.1f ms (worst %5.1f)  dynamic \x7f%dx%d",
                   g_ui.fps, g_ui.frameMs, g_ui.worstMs, g_drawableW, g_drawableH);
       else
