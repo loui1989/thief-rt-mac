@@ -6892,10 +6892,20 @@ void draw_frame(bool sceneDrawn)
             break;
          const uint32_t at = smokeCount + heatCount;
          const PendingLight &L = *f.second;
+         // A fire right by the eye (a lantern at the wall the player stands
+         // at, a torch he walks past): its column of hot air fills the whole
+         // screen, and the whole picture swam. Its shimmer fades in from
+         // 1.2 m to 3 m away -- the air a step from a flame is seen through,
+         // not as a column.
+         const float dist = std::sqrt(f.first);
+         const float tnear = std::clamp((dist - 1.2f) / 1.8f, 0.0f, 1.0f);
+         const float nearFade = tnear * tnear * (3.0f - 2.0f * tnear);
+         if (nearFade <= 0.01f)
+            continue;
          const RgFloat3D p = to_rt(L.pos);
          // (a little below the light: from the flame's middle)
          s_heatPos[at] = RgFloat4D{{p.data[0], p.data[1], p.data[2] - 0.05f, 0.0f}};
-         s_heatAlb[at] = RgFloat4D{{0.16f, 0.9f, std::clamp(L.peak / 90.0f, 0.5f, 1.3f), -1e6f}};
+         s_heatAlb[at] = RgFloat4D{{0.16f, 0.9f, std::clamp(L.peak / 90.0f, 0.5f, 1.3f) * nearFade, -1e6f}};
          s_heatShape[at] = RgFloat4D{{0, 0, 0, 0}};
          ++heatCount;
       }
