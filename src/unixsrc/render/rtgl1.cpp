@@ -7047,7 +7047,8 @@ void draw_frame(bool sceneDrawn)
       .debugRestirM = 0,
       // the panel's debug view: which part of the lighting is what
       .debugVisibility = g_cfg.debugView == 1 ? 1u : 0u,
-      .debugShowFlags = g_cfg.debugView == 2 ? 32u : g_cfg.debugView == 3 ? 64u
+      .debugShowFlags = getenv("THIEF_RT_DEBUG_FLAGS") ? uint32_t(atoi(getenv("THIEF_RT_DEBUG_FLAGS")))
+                        : g_cfg.debugView == 2 ? 32u : g_cfg.debugView == 3 ? 64u
                         : g_cfg.debugView == 4 ? 128u : g_cfg.debugView == 5 ? 2u : 0u,
       .restirTemporalJitter = g_reuseTest == 2 ? 0.0f : 2.0f,
       .rrSpecularHitDistance = true,
