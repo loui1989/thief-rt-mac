@@ -4610,6 +4610,7 @@ bool Open(SDL_Window *window)
    g_cfg.sky = env_float("THIEF_RT_SKY", g_cfg.sky);
    g_cfg.flip = env_float("THIEF_RT_FLIP", 0) != 0;
    g_cfg.debug = env_float("THIEF_RT_DEBUG", 0) != 0;
+   g_cfg.debugView = std::clamp(int(env_float("THIEF_RT_DEBUG_VIEW", float(g_cfg.debugView))), 0, 5);
    g_cfg.glow = env_float("THIEF_RT_GLOW", g_cfg.glow);
    g_cfg.lightSize = env_float("THIEF_RT_LIGHT_SIZE", g_cfg.lightSize);
    g_cfg.fps = env_float("THIEF_RT_FPS", g_cfg.fps ? 1.0f : 0.0f) != 0;
@@ -8679,6 +8680,11 @@ void RenderRTSceneBegin(const float pos[3], const float fwd[3], const float left
       .cameraFar = 2000.0f,
       .pView = nullptr,
    };
+   if (getenv("DARK_TEST_CAMERA_LOG") && g_frameNumber % 120 == 0)
+      fprintf(stderr, "RT: camera at (%.2f %.2f %.2f) fwd (%.3f %.3f %.3f) left (%.3f %.3f %.3f) up (%.3f %.3f %.3f) "
+              "zoom %.3f canvas %dx%d fovY %.1f deg aspect %.3f drawable %dx%d\n",
+              pos[0], pos[1], pos[2], fwd[0], fwd[1], fwd[2], left[0], left[1], left[2], up[0], up[1], up[2],
+              zoom, width, height, fovY * 57.29578f, cam.aspect, g_drawableW, g_drawableH);
    g_cameraUploaded = rt.rgUploadCamera(&cam) == RG_RESULT_SUCCESS;
    g_inScene = g_cameraUploaded;
    g_suppress = true;

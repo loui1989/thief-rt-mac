@@ -68,7 +68,8 @@ mkdir -p "$OUT/rt/bin" "$OUT/rt/shaders" "$OUT/logs"
 cp -f build-win/thief-runner.exe "$OUT/"
 # the DLLs it needs from MSYS2 (and theirs)
 ldd "$OUT/thief-runner.exe" | awk '/\/ucrt64\// {print $3}' | sort -u | while read -r d; do cp -f "$d" "$OUT/"; done
-for extra in libopenal-1.dll; do [ -f "/ucrt64/bin/$extra" ] && cp -f "/ucrt64/bin/$extra" "$OUT/"; done
+# (loaded at run time: OpenAL Soft; SDL3 under MSYS2's SDL2, which is sdl2-compat)
+for extra in libopenal-1.dll SDL3.dll; do [ -f "/ucrt64/bin/$extra" ] && cp -f "/ucrt64/bin/$extra" "$OUT/"; done
 if [ -n "${RTGL1_DIR:-}" ]; then
   cp -f "$RTGL1_DIR/Build/bin/RTGL1.dll" "$OUT/rt/bin/" 2>/dev/null || echo "   (no RTGL1.dll in $RTGL1_DIR/Build/bin)"
   cp -f "$RTGL1_DIR"/Build/shaders/*.spv "$OUT/rt/shaders/" 2>/dev/null
