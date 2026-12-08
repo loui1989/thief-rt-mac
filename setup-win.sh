@@ -62,6 +62,29 @@ grep -E "error:|FAILED:|undefined reference" logs/build-win.log | head -300 > lo
 [ $rc -eq 0 ] || fail "build ($(grep -c 'error:' logs/build-win.log) errors, logs/build-win-errors.txt)"
 say "Build OK in $(( $(date +%s) - start ))s"
 
+# Steam Audio (traced sound: reverb from the level's own walls, sounds muffled behind
+# them), from the copy in deps-vendor -- the same cut-down, patched source as the Mac's.
+# Optional: without phonon.dll the game uses its own room reverb.
+SA_TAR="$ROOT/deps-vendor/steamaudio-4.8.1-thief2.tar.gz"
+PHONON_DLL="$ROOT/build-win/steamaudio/phonon.dll"
+if [ -f "$SA_TAR" ]; then
+  SA_SUM="$(sha1sum < "$SA_TAR" | cut -c1-16)"
+  if [ ! -f "$PHONON_DLL" ] || [ "$(cat build-win/steamaudio.sum 2>/dev/null)" != "$SA_SUM" ]; then
+    say "Building Steam Audio (a few minutes, once)"
+    rm -rf build-win/steamaudio-src build-win/steamaudio
+    mkdir -p build-win/steamaudio-src
+    if tar xzf "$SA_TAR" -C build-win/steamaudio-src > logs/steamaudio-win.log 2>&1 &&
+       cmake -S build-win/steamaudio-src/steamaudio -B build-win/steamaudio -G Ninja \
+         -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ >> logs/steamaudio-win.log 2>&1 &&
+       ninja -C build-win/steamaudio -j "$JOBS" phonon >> logs/steamaudio-win.log 2>&1; then
+      echo "$SA_SUM" > build-win/steamaudio.sum
+    else
+      rm -f "$PHONON_DLL"
+      echo "   (Steam Audio did not build - see logs/steamaudio-win.log; the game's own sound is used)"
+    fi
+  fi
+fi
+
 say "Putting together win/"
 OUT="$ROOT/win"
 mkdir -p "$OUT/rt/bin" "$OUT/rt/shaders" "$OUT/logs"
@@ -70,6 +93,7 @@ cp -f build-win/thief-runner.exe "$OUT/"
 ldd "$OUT/thief-runner.exe" | awk '/\/ucrt64\// {print $3}' | sort -u | while read -r d; do cp -f "$d" "$OUT/"; done
 # (loaded at run time: OpenAL Soft; SDL3 under MSYS2's SDL2, which is sdl2-compat)
 for extra in libopenal-1.dll SDL3.dll; do [ -f "/ucrt64/bin/$extra" ] && cp -f "/ucrt64/bin/$extra" "$OUT/"; done
+[ -f "$PHONON_DLL" ] && cp -f "$PHONON_DLL" "$OUT/"
 if [ -n "${RTGL1_DIR:-}" ]; then
   cp -f "$RTGL1_DIR/Build/bin/RTGL1.dll" "$OUT/rt/bin/" 2>/dev/null || echo "   (no RTGL1.dll in $RTGL1_DIR/Build/bin)"
   cp -f "$RTGL1_DIR"/Build/shaders/*.spv "$OUT/rt/shaders/" 2>/dev/null

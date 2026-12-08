@@ -162,7 +162,7 @@ built ffmpeg "$FFMPEG_TAG" && FFMPEG_ARG=(-DDARK_FFMPEG_ROOT="$PREFIX/ffmpeg")
 
 # Steam Audio (traced sound: reverb from the level's own walls, sounds muffled behind them),
 # from the copy in deps-vendor. Optional: without it the game uses its own room reverb.
-SA_TAR="$ROOT/deps-vendor/steamaudio-4.8.1-thief1.tar.gz"
+SA_TAR="$ROOT/deps-vendor/steamaudio-4.8.1-thief2.tar.gz"
 PHONON_LIB="$PREFIX/lib/libphonon.dylib"
 if [ -f "$SA_TAR" ]; then
   SA_TAG="$(shasum < "$SA_TAR" | cut -c1-16)"
