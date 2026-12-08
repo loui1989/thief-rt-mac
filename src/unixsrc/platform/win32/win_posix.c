@@ -315,3 +315,13 @@ char **backtrace_symbols(void *const *buffer, int size)
    }
    return out;
 }
+
+void dark_win_dpi_aware(void)
+{
+   typedef BOOL(WINAPI * SetCtx)(HANDLE);
+   HMODULE user32 = GetModuleHandleA("user32.dll");
+   SetCtx set = user32 ? (SetCtx)(void *)GetProcAddress(user32, "SetProcessDpiAwarenessContext") : NULL;
+   // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is (HANDLE)-4
+   if (!set || !set((HANDLE)(INT_PTR)-4))
+      SetProcessDPIAware();
+}

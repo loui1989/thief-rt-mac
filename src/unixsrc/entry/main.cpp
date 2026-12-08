@@ -266,8 +266,17 @@ bool PrepareDarkDataDirectory(const char *requested, bool interactive)
 }
 }
 
+#ifdef __MINGW32__
+#include <win_host.h>
+#endif
+
 int main(int argc, char *argv[])
 {
+#ifdef __MINGW32__
+    // (the screen's own pixels, not a picture scaled up by Windows on a
+    // high-DPI display: window sizes are in pixels)
+    dark_win_dpi_aware();
+#endif
 #ifdef __ANDROID__
     char entryMessage[96];
     std::snprintf(entryMessage, sizeof(entryMessage),

@@ -16,6 +16,8 @@ int dark_win_capture_window(void *hwnd, const char *path);
 // an SDL window's HINSTANCE and HWND (for a Vulkan surface)
 struct SDL_Window;
 int dark_win_sdl_window(struct SDL_Window *window, void **hinstance, void **hwnd);
+// the process sees the screen's real pixels (per-monitor DPI aware)
+void dark_win_dpi_aware(void);
 // free bytes on the drive holding path, or -1
 long long dark_win_free_bytes(const char *path);
 #ifdef __cplusplus
