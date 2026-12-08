@@ -172,6 +172,7 @@ struct Settings {
    float sun = 1.0f;          // a Thief 2 mission's sunlight (its render parameters), times this (0 off)
    bool mfxDenoise = false;   // MetalFX's denoising upscaler in place of the path tracer's denoiser
    int upscaler = 0;          // Windows: the upscaler for upscale 1..5: 0 NVIDIA DLSS, 1 AMD FSR 2
+   bool logDetail = false;    // the renderer's running notes in the log (lights coming and going, models, ...); THIEF_RT_LOG_DETAIL=1
    bool rayRecon = false;     // Windows: DLSS Ray Reconstruction in place of the path tracer's denoiser
    int fog = 2;               // the mission's fog: 0 off, 1 light, 2 as the mission, 3 thick
    int dynres = 60;           // dynamic resolution's target fps, 0 off
@@ -369,6 +370,7 @@ void load_settings()
       if (k == "upscale") g_cfg.upscale = std::clamp(int(value), 0, 5);
       else if (k == "upscaler") g_cfg.upscaler = std::clamp(int(value), 0, 1);
       else if (k == "ray_reconstruction") g_cfg.rayRecon = value != 0;
+      else if (k == "log_detail") g_cfg.logDetail = value != 0;
       else if (k == "scale") g_cfg.scale = std::clamp(value, 0.25f, 1.0f);
       else if (k == "fps") g_cfg.fps = value != 0;
       else if (k == "vsync") g_cfg.vsync = value != 0;
@@ -481,7 +483,7 @@ void save_settings()
            int(g_cfg.lightCull), g_cfg.flicker, g_cfg.ambient, int(g_cfg.smoothModels),
            int(g_cfg.fixturesPass), int(g_cfg.lightFix), g_cfg.response, g_cfg.evMin,
            g_cfg.candidates, int(g_cfg.steadyFaces), int(g_cfg.lightFade), int(g_cfg.bloom), int(g_cfg.rtDetection), g_cfg.reach, g_cfg.outputHeight, int(g_cfg.perfLog), g_cfg.frameCap, g_cfg.fog, int(g_cfg.materials), g_cfg.bump, g_cfg.parallax, int(g_cfg.polish), g_cfg.crevice, g_cfg.fixtureLight);
-   fprintf(f, "upscaler = %d\nray_reconstruction = %d\n", g_cfg.upscaler, int(g_cfg.rayRecon));
+   fprintf(f, "upscaler = %d\nray_reconstruction = %d\nlog_detail = %d\n", g_cfg.upscaler, int(g_cfg.rayRecon), int(g_cfg.logDetail));
    fprintf(f, "window_light = %.2f\n", g_cfg.windowLight);
    fprintf(f, "ambient_follows_light = %.2f\n", g_cfg.ambientFollow);
    fprintf(f, "shadow_cool = %.2f\n", g_cfg.shadowCool);
@@ -2213,6 +2215,16 @@ constexpr float kKeepDistance = 60.0f;
 // of their shape (logs/thief.log), to find what makes models pop in and out.
 int g_modelLogLines = 0;
 constexpr int kModelLogMax = 400;
+// The renderer's running notes -- each light coming into and out of the traced
+// set, brightness changes, models leaving the scene, lamp glow decisions, the
+// light reach -- are for working on the renderer: off unless asked for
+// (log_detail = 1 in rt_settings.txt, THIEF_RT_LOG_DETAIL=1, or the performance
+// log on). They cost frame time where the log is slow to write (Windows).
+bool rt_log_detail()
+{
+   return g_cfg.logDetail || g_cfg.perfLog;
+}
+
 void log_model_change(uint32_t obj, const char *what, ...);
 
 std::unordered_map<uint32_t, CachedObject> g_objects;
@@ -3872,7 +3884,7 @@ void upload_objects()
 
 void log_model_change(uint32_t obj, const char *what, ...)
 {
-   if (g_modelLogLines >= kModelLogMax)
+   if (!rt_log_detail() || g_modelLogLines >= kModelLogMax)
       return;
    if (++g_modelLogLines == kModelLogMax) {
       fprintf(stderr, "RT: (no more model changes logged)\n");
@@ -4507,6 +4519,7 @@ void upload_world()
       static uint32_t s_lmFrame = 0;
       if (g_frameNumber - s_lmFrame >= 600 || s_lmFrame == 0) {
          s_lmFrame = g_frameNumber;
+         if (rt_log_detail())
          fprintf(stderr, "RT: the game's light on %d world pieces (without: %d no lightmap, %d %s, %d page not given, "
                  "%d no corners, %d glowing/water/self-lit); params 0x%08x, %zu pages\n",
                  lmStat[0], lmStat[1], lmStat[2], game_light_supported() ? "settings at 0" : "library without it",
@@ -4604,6 +4617,8 @@ bool Open(SDL_Window *window)
    g_PlayerShadowAlert = g_cfg.shadowAlert;
    wd_start();
    // the Metal backend's GPU timeline, every 2 seconds, in the log
+   if (env_float("THIEF_RT_LOG_DETAIL", 0) != 0)
+      g_cfg.logDetail = true;
    if (env_float("THIEF_RT_PERF", 0) != 0)
       g_cfg.perfLog = true;
    // the GPU's time per pass (in logs/thief.log every 2 s) with the
@@ -8061,6 +8076,7 @@ bool segment_blocked(const float a[3], const float b[3])
 extern "C" {
 
 int RenderRTActive(void) { return g_active ? 1 : 0; }
+int RenderRTLogDetail(void) { return g_active && rt_log_detail() ? 1 : 0; }
 
 // (with frame generation the limit is of the frames shown: half of them drawn)
 int RenderRTTakeSkipMission(void)
@@ -9168,6 +9184,7 @@ void RenderRTDrawWorld(int primitive, const sRenderBackendVertex *v, const float
    if (clearGlass && g_cfg.glow > 0.0f && allWhite && name && !sprite && !g_RenderRTShadowOnly) {
       static std::unordered_set<std::string> s_told;
       if (s_told.insert(name).second)
+         if (rt_log_detail())
          fprintf(stderr, "RT: lamp glow: %s (object %u) is see-through and partly clear: not made to glow\n",
                  name, unsigned(g_currentObject));
    }
@@ -9194,6 +9211,7 @@ void RenderRTDrawWorld(int primitive, const sRenderBackendVertex *v, const float
                {
                   static std::unordered_set<std::string> s_glowTold;
                   if (s_glowTold.insert(name).second)
+                     if (rt_log_detail())
                      fprintf(stderr, "RT: lamp glow: %s (object %u, %s, %.2f m across) glows by its light\n", name,
                              unsigned(g_currentObject),
                              (prim.flags & RG_MESH_PRIMITIVE_TRANSLUCENT) ? "see-through" : "solid",
@@ -10542,7 +10560,7 @@ void RenderRTLight(uint32_t id, const float pos[3], const float rgb[3], float ra
       static int s_lines = 0;
       static const auto s_start = std::chrono::steady_clock::now();
       auto it = s_last.find(id);
-      if (it != s_last.end() && std::fabs(it->second - peak) >= 1.0f && s_lines < 3000) {
+      if (rt_log_detail() && it != s_last.end() && std::fabs(it->second - peak) >= 1.0f && s_lines < 3000) {
          ++s_lines;
          fprintf(stderr, "RT: light %u brightness %.1f -> %.1f at %.2f s\n", id, it->second, peak,
                  std::chrono::duration<float>(std::chrono::steady_clock::now() - s_start).count());
@@ -10924,6 +10942,7 @@ void smooth_flicker()
    const double t = std::chrono::duration<double>(now.time_since_epoch()).count();
    if (t > s_logAt) {
       if (s_logAt > 0 && s_counted)
+         if (rt_log_detail())
          fprintf(stderr, "RT: lights changing brightness: %.1f%% of light-frames (flicker %d)\n",
                  100.0 * double(s_changing) / double(s_counted), g_cfg.flicker);
       s_logAt = t + 5.0;
@@ -12097,7 +12116,7 @@ void flush_lights()
                         dz = p.data[2] - cam.data[2];
             return std::sqrt(dx * dx + dy * dy + dz * dz);
          };
-         if (!s_prev.empty() && s_lines < 4000) {
+         if (rt_log_detail() && !s_prev.empty() && s_lines < 4000) {
             for (const PendingLight &L : g_pendingLights)
                if (!before.count(L.id) && s_lines++ < 4000)
                   fprintf(stderr, "RT: light %u joins the traced set, %.1f m away (frame %u)\n", L.id,

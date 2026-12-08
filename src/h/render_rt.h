@@ -33,6 +33,8 @@ enum eRenderRTWorldFlags {
 };
 
 int RenderRTActive(void);
+// the renderer's running notes wanted in the log (log_detail, THIEF_RT_LOG_DETAIL, the performance log)
+int RenderRTLogDetail(void);
 
 // Main view. Dark world space: z is up. fwd/left/up are the camera axes,
 // zoom is r3d's (1.0 = 90 degrees horizontal), width/height the 3D canvas.

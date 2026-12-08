@@ -2555,7 +2555,7 @@ static void portal_rt_find_lights(int start)
             queue[tail++] = d;
       }
    }
-   if (++frames % 300 == 1) {
+   if (++frames % 300 == 1 && RenderRTLogDetail()) {
       int marked = 0;
       for (i = 0; i < PORTAL_RT_LIGHT_BITS; ++i)
          marked += (portal_rt_light_bits[i >> 3] >> (i & 7)) & 1;
