@@ -245,11 +245,13 @@ int dark_win_capture_window(void *hwnd, const char *path)
    HDC mem = CreateCompatibleDC(screen);
    HBITMAP bmp = CreateCompatibleBitmap(screen, width, height);
    HGDIOBJ old = SelectObject(mem, bmp);
-   // The window's own picture as the compositor has it (PW_CLIENTONLY |
-   // PW_RENDERFULLCONTENT: a Vulkan or OpenGL window's too), whatever is in
-   // front of it on the desktop; from the screen if that fails.
-   if (!PrintWindow(w, mem, 0x1 | 0x2))
-      BitBlt(mem, 0, 0, width, height, screen, origin.x, origin.y, SRCCOPY | CAPTUREBLT);
+   // From the screen (a Vulkan window's frames reach only that: PrintWindow
+   // gave a long stale one), with the window brought above the rest first --
+   // a test run's, on a desktop someone may be using
+   SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+   Sleep(150);
+   BitBlt(mem, 0, 0, width, height, screen, origin.x, origin.y, SRCCOPY | CAPTUREBLT);
+   SetWindowPos(w, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
    SelectObject(mem, old);
    BITMAPINFOHEADER bi;
    memset(&bi, 0, sizeof(bi));
