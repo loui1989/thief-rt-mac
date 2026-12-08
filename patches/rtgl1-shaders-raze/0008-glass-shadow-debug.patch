@@ -1,0 +1,41 @@
+--- a/Source/Shaders/RaygenCommon.h	2026-10-27 22:13:05.746248720 +0000
++++ b/Source/Shaders/RaygenCommon.h	2026-10-27 22:13:27.726579093 +0000
+@@ -574,6 +574,14 @@
+         return tint;
+     }
+     dir /= dist;
++    // Raze RT: rt_glass_shadow_debug (sunLeakDebugMul 3: every light that gets here red --
++    // is this reached at all; 2: green through a pane found, blue through a pane whose
++    // texel was taken for a hole)
++    if (globalUniform.sunLeakDebugMul > 2.5)
++    {
++        return vec3(1.0, 0.0, 0.0);
++    }
++    const bool dbg = globalUniform.sunLeakDebugMul > 1.5;
+     float from = 0.001;
+     for (int i = 0; i < 4; i++)
+     {
+@@ -582,6 +590,10 @@
+         {
+             break;
+         }
++        if (dbg && i == 0)
++        {
++            tint = vec3(0.0, 1.0, 0.0);
++        }
+         int instanceId, customIndex;
+         unpackInstanceIdAndCustomIndex(p.instIdAndIndex, instanceId, customIndex);
+         int geomIndex, primIndex;
+@@ -610,7 +622,11 @@
+         }
+         const vec4 c = getTextureSample(geometryInstances[ instanceId ].texture_base, texCoord) *
+                        unpackUintColor(geometryInstances[ instanceId ].colorFactor_base);
+-        if (c.a >= 0.5)
++        if (dbg)
++        {
++            if (c.a < 0.5) tint = vec3(0.0, 0.0, 1.0);
++        }
++        else if (c.a >= 0.5)
+         {
+             // as a view through it (RaygenPrimary.inl, glass)
+             const float m   = max(max(c.r, c.g), c.b);
