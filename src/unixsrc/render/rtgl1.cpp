@@ -154,7 +154,7 @@ struct Settings {
    float crevice = 0.6f;      // joints and cracks darkened in the textures' colour
    int texDetail = 1;         // textures' (and their bump maps') sharpness: 0 sharpest, 1 balanced, 2 steady
    int water = 0;             // 0 translucent (as the game), 1 RTGL1 water, 2 opaque
-   int gi = 0;                // bounce light: 0 two bounces at half rate (as Blood RT),
+   int gi = 0;                // bounce light: 0 two bounces at half rate,
                               // 1 one bounce, 2 two bounces, 3 one bounce at half rate
    bool volumetric = true;    // haze lit by every light (the High preset's)
    bool thinSeeThrough = true;   // see-through models' faces thinned for the rays (thin_see_through)
@@ -190,10 +190,10 @@ struct Settings {
    float windowLight = 1.0f; // lit windows' own light (0 off)
    int candidates = 12;       // lights tried per pixel and per bounce (RTGL1: no rays, ALU only)
    int neighbours = 5;        // the lamps chosen by this many pixels round each one weighed again (ReSTIR's spatial reuse)
-   int evMin = 3;             // eye adaptation's darkest exposure (EV; Blood RT 5, RTGL1 0)
+   int evMin = 3;             // eye adaptation's darkest exposure (EV; RTGL1's own 0)
    int darkAdapt = 2;         // the eyes getting used to the dark: up to this many stops brighter (0 off)
    float contrast = 0.1f;     // the tonemapper's contrast (RTGL1's 0.1): more for a display whose blacks are grey (an LCD)
-   int response = 0;          // how fast lighting changes show: 0 calm (Blood RT), 1 quick, 2 instant
+   int response = 0;          // how fast lighting changes show: 0 smooth, 1 quick, 2 instant
    bool rtDetection = true;   // the light gem and the guards go by the ray-traced light
    bool bloom = true;         // the glow around bright light (~0.8 ms at 4K output)
    bool lightFade = true;     // lights entering or leaving the traced set fade
@@ -1806,6 +1806,14 @@ void print(const char *message, RgMessageSeverityFlags, void *)
       const char *m = message + sizeof(kDynres) - 1;
       const char *end = strchr(m, ' ');
       g_gpuPasses.resolution.assign(m, end ? size_t(end - m) : strlen(m));
+   }
+   // (said by the library every frame with no 3D view -- the menus, a
+   // loading screen: once is enough)
+   static bool s_saidNoCamera = false;
+   if (strstr(message, "No camera provided")) {
+      if (s_saidNoCamera)
+         return;
+      s_saidNoCamera = true;
    }
    fprintf(stderr, "RTGL1: %s\n", message);
 }
@@ -5580,7 +5588,7 @@ std::string row_value(int row)
       snprintf(buf, sizeof(buf), "%d pixels round each%s", g_cfg.neighbours,
                g_cfg.neighbours >= 8 ? " (least noise, slowest)" : g_cfg.neighbours <= 3 ? " (fastest, more noise)" : "");
       return buf;
-   case kRowResponse: return g_cfg.response == 0 ? "As Blood RT" : g_cfg.response == 2 ? "Instant (noisier)" : "Quick";
+   case kRowResponse: return g_cfg.response == 0 ? "Smooth (steadier)" : g_cfg.response == 2 ? "Instant (noisier)" : "Quick";
    case kRowFlicker: return g_cfg.flicker == 1 ? "As the game" : g_cfg.flicker == 2 ? "Nearly steady" : "Smoothed";
    case kRowVolumetric:
       return g_cfg.volumetric ? "Every light (costly)" : g_cfg.moonShafts ? (sky_light_on() ? "Moonlight shafts (cheap)" : "Moonlight shafts (moon off)") : "Off";
@@ -5667,7 +5675,7 @@ std::string row_value(int row)
       snprintf(buf, sizeof(buf), "%.1f: darker shadows, for a display with grey blacks", g_cfg.contrast);
       return buf;
    case kRowExposure:
-      snprintf(buf, sizeof(buf), "EV %d%s", g_cfg.evMin, g_cfg.evMin == 5 ? " (Blood RT)" : g_cfg.evMin == 0 ? " (brightest)" : "");
+      snprintf(buf, sizeof(buf), "EV %d%s", g_cfg.evMin, g_cfg.evMin == 3 ? " (default)" : g_cfg.evMin == 0 ? " (brightest)" : g_cfg.evMin == 7 ? " (darkest)" : "");
       return buf;
    case kRowAmbientFollow:
       if (g_cfg.ambientFollow <= 0.0f) return "Off (even everywhere)";

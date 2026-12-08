@@ -20,6 +20,8 @@ int dark_win_sdl_window(struct SDL_Window *window, void **hinstance, void **hwnd
 void dark_win_dpi_aware(void);
 // free bytes on the drive holding path, or -1
 long long dark_win_free_bytes(const char *path);
+// end the process at once (no DLL's detach)
+void dark_win_terminate(void);
 #ifdef __cplusplus
 }
 #endif

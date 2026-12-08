@@ -11,6 +11,9 @@
 #include <appagg.h>
 #include <appapi.h>
 #include <platform_services.h>
+#if defined(__MINGW32__)
+#include <win_host.h>
+#endif
 
 void AppOnExit();   // libsrc/appcore/appcore.cpp
 
@@ -54,6 +57,12 @@ public:
       // ray tracer loads (MetalFX, MPSGraph) abort in their own static
       // destructors when a library's globals are destroyed in exit()'s order.
       std::fflush(nullptr);
+#if defined(__MINGW32__)
+      // (not even the libraries' own goodbyes: ExitProcess, under _exit,
+      // still runs every DLL's detach -- the graphics driver's held the
+      // closing window seconds)
+      dark_win_terminate();
+#endif
       _exit(0);
 #else
       std::exit(0);

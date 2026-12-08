@@ -325,3 +325,8 @@ void dark_win_dpi_aware(void)
    if (!set || !set((HANDLE)(INT_PTR)-4))
       SetProcessDPIAware();
 }
+
+void dark_win_terminate(void)
+{
+   TerminateProcess(GetCurrentProcess(), 0);
+}
