@@ -194,6 +194,16 @@ bool OpenALLoad(sOpenALApi *api)
             if (!g_openal)
                 g_openal = dlopen(name, RTLD_NOW | RTLD_LOCAL);
 #endif
+#if defined(_WIN32)
+        // Windows (MinGW): OpenAL Soft beside the exe (MSYS2's name for it),
+        // then an installed OpenAL (Creative's redistributable, or OpenAL Soft
+        // put in as OpenAL32.dll). (The Linux name, below, was all it asked
+        // for: no sound at all on Windows.)
+        static const char *const kWinOpenAL[] = {"libopenal-1.dll", "soft_oal.dll", "OpenAL32.dll"};
+        for (const char *name : kWinOpenAL)
+            if (!g_openal)
+                g_openal = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#endif
         if (!g_openal)
             g_openal = dlopen("libopenal.so.1", RTLD_NOW | RTLD_LOCAL);
     }

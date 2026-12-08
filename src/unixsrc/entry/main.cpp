@@ -268,6 +268,8 @@ bool PrepareDarkDataDirectory(const char *requested, bool interactive)
 
 #ifdef __MINGW32__
 #include <win_host.h>
+#include <chrono>
+#include <thread>
 #endif
 
 int main(int argc, char *argv[])
@@ -276,6 +278,23 @@ int main(int argc, char *argv[])
     // (the screen's own pixels, not a picture scaled up by Windows on a
     // high-DPI display: window sizes are in pixels)
     dark_win_dpi_aware();
+    // The log (stderr): unbuffered, as C has it, each line one write to the
+    // file or console -- on Windows some milliseconds each (a console, or the
+    // virus scanner looking at the file): the engine's busier logs (a mission's
+    // first seconds) held frames for 100 ms and more, the game hitching for
+    // its first half minute. Buffered, and written out twice a second (and
+    // at the end: quit, a crash).
+    {
+        static char s_errBuf[1 << 16];
+        std::setvbuf(stderr, s_errBuf, _IOFBF, sizeof(s_errBuf));
+        std::atexit([] { std::fflush(stderr); });
+        std::thread([] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                std::fflush(stderr);
+            }
+        }).detach();
+    }
 #endif
 #ifdef __ANDROID__
     char entryMessage[96];

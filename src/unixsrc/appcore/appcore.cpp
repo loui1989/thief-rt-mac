@@ -38,13 +38,18 @@ public:
    }
    void Quit() override
    {
+      const uint32 t0 = PlatformMilliseconds();
       for (auto *sink : m_sinks) sink->OnQuit();
       // Shut the engine down while every library is still intact; the
       // atexit copy of this handler then has nothing left to do.
       AppOnExit();
+      std::fprintf(stderr, "Quit: the engine shut down in %.2f s\n", (PlatformMilliseconds() - t0) / 1000.0);
       // (a campaign chosen in the menus: this process, started again with it)
       PlatformRelaunchPending();
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
+      // (Windows: as on the Mac -- exit()'s order of the libraries' own
+      // teardowns (the Vulkan driver's, NGX's) held the closing app, its
+      // last picture on screen, for ten seconds and more)
       // Nothing of ours is left to tear down, and the system frameworks the
       // ray tracer loads (MetalFX, MPSGraph) abort in their own static
       // destructors when a library's globals are destroyed in exit()'s order.
