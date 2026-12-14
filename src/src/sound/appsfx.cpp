@@ -835,11 +835,15 @@ static bool _sfx_start_play(_sfx *fx, BOOL after_delay)
       static const bool s_tell = getenv("THIEF_TEST_SAY") != NULL;
       if (s_tell && fx->pRes)
       {
-         char *where = NULL;
+         char *where = NULL, *variant = NULL;
          fx->pRes->GetCanonPathName(&where);
-         fprintf(stderr, "Sound: \"%s\" from %s\n", was, where ? where : "?");
+         fx->pRes->GetVariant(&variant);
+         fprintf(stderr, "Sound: \"%s\" from %s (variant %s)\n", was, where ? where : "?",
+                 variant ? variant : "none");
          if (where)
             Free(where);
+         if (variant)
+            Free(variant);
       }
    }
    const double ms = SfxNowMs() - t0;
