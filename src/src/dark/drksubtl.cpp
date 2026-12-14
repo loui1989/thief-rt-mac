@@ -411,6 +411,9 @@ void draw_subtitles(int dw, int dh)
       g_subPixels.assign(px ? px : nullptr, px ? px + size_t(w) * h * 4 : nullptr);
       g_subW = px ? w : 0, g_subH = px ? h : 0;
       ++g_subSerial;
+      static const bool s_tell = getenv("THIEF_TEST_SAY") != nullptr;
+      if (s_tell)
+         fprintf(stderr, "Subtitles: drawn %d x %d for %d x %d\n", g_subW, g_subH, dw, dh);
    }
    if (g_subPixels.empty())
       return;
@@ -632,6 +635,9 @@ extern "C" void DarkSubtitleSoundStart(const char* name, int handle)
       return;
    bool nonverbal = false;
    const std::string rml = line_rml(line, nonverbal);
+   static const bool s_tell = getenv("THIEF_TEST_SAY") != nullptr;
+   if (s_tell)
+      fprintf(stderr, "Subtitles: %s -> \"%s\"%s\n", name, rml.c_str(), nonverbal ? " (closed caption)" : "");
    if (rml.empty() || (nonverbal && !g_nonverbal))
       return;
    const double t = now_seconds();
