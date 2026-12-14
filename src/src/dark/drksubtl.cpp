@@ -583,6 +583,12 @@ void movie_begin(const char* path)
    if (!text.empty())
       parse_srt(text);
    fprintf(stderr, "Subtitles: film %s, %zu lines\n", base.c_str(), g_cues.size());
+   if (getenv("THIEF_TEST_MOVIE")) {
+      fprintf(stderr, "Subtitles: film text starts: %.200s\n", text.c_str());
+      for (size_t i = 0; i < g_cues.size() && i < 4; ++i)
+         fprintf(stderr, "Subtitles: film line %zu: %.2f-%.2f %s\n", i, g_cues[i].from, g_cues[i].to,
+                 g_cues[i].rml.c_str());
+   }
 }
 
 void movie_draw(unsigned char* rgba, int width, int height, int rowBytes, double seconds)
