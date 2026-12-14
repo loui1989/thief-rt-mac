@@ -68,7 +68,7 @@ void cSearchPath::Clear()
 	}
 
 	for (int i = m_aPathStrings->Size() - 1; i >= 0; --i)
-		Free(&(*m_aPathStrings)[i]);
+		Free((*m_aPathStrings)[i].pPath);   // (the path's text, not the array's slot)
 
 	delete m_aPathStrings;
 	m_aPathStrings = new cDynArray<sSearchPathElement>{};
