@@ -587,6 +587,9 @@ void movie_begin(const char* path)
 
 void movie_draw(unsigned char* rgba, int width, int height, int rowBytes, double seconds)
 {
+   static int s_calls = 0;
+   if (getenv("THIEF_TEST_MOVIE") && s_calls++ % 120 == 0)
+      fprintf(stderr, "Subtitles: film frame at %.1f s (%zu lines)\n", seconds, g_cues.size());
    if (g_cues.empty() || !kexui::Ready())
       return;
    int cue = -1;
@@ -602,6 +605,10 @@ void movie_draw(unsigned char* rgba, int width, int height, int rowBytes, double
                                             float(height) / 1080.0f, &w, &h);
       g_cuePixels.assign(px ? px : nullptr, px ? px + size_t(w) * h * 4 : nullptr);
       g_cueW = px ? w : 0, g_cueH = px ? h : 0;
+      static const bool s_tell = getenv("THIEF_TEST_MOVIE") != nullptr;
+      if (s_tell)
+         fprintf(stderr, "Subtitles: film line %d at %.1f s: %d x %d on %d x %d\n", cue, seconds, g_cueW, g_cueH,
+                 width, height);
    }
    if (g_cuePixels.empty())
       return;

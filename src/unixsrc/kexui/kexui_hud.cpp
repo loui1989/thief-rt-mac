@@ -75,11 +75,14 @@ const uint8_t *RasterText(const char *rml, int width, float scale, int *outW, in
    if (g_hud->GetDimensions() != Rml::Vector2i(width, height))
       g_hud->SetDimensions(Rml::Vector2i(width, height));
    g_hud->SetDensityIndependentPixelRatio(scale);
-   // (a line no wider than three quarters of the picture: given in pixels --
-   // a percentage left the box as narrow as its longest word)
+   // (a line no wider than three quarters of the picture, in pixels -- as a
+   // percentage the box came out as narrow as its longest word)
+   std::string text = rml;
    char box[96];
-   snprintf(box, sizeof(box), "<div style=\"display: block; width: %dpx; margin: 0 auto;\">", int(width * 0.76f));
-   g_doc->SetInnerRML(std::string(box) + rml + "</div>");
+   snprintf(box, sizeof(box), "<sub_box style=\"max-width: %dpx;\">", int(width * 0.76f));
+   for (size_t at = text.find("<sub_box>"); at != std::string::npos; at = text.find("<sub_box>", at + 1))
+      text.replace(at, 9, box);
+   g_doc->SetInnerRML(text);
    g_hud->Update();
    g_hudRenderer.Begin(width, height);
    g_hud->Render();
