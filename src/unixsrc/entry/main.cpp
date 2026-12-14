@@ -271,9 +271,36 @@ bool PrepareDarkDataDirectory(const char *requested, bool interactive)
 #include <chrono>
 #include <thread>
 #endif
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+#include <csignal>
+#include <execinfo.h>
+
+namespace {
+// A crash, in the log: where it happened (the functions' addresses and
+// names), then the system's own report as before
+void crash_report(int sig)
+{
+    static const char head[] = "\nThief RT: crashed (signal ";
+    write(2, head, sizeof(head) - 1);
+    char num[8];
+    const int n = std::snprintf(num, sizeof(num), "%d", sig);
+    write(2, num, size_t(n));
+    write(2, "), at:\n", 7);
+    void *frames[64];
+    const int count = backtrace(frames, 64);
+    backtrace_symbols_fd(frames, count, 2);
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+}
+#endif
 
 int main(int argc, char *argv[])
 {
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+    for (int sig : {SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE})
+        std::signal(sig, crash_report);
+#endif
 #ifdef __MINGW32__
     // (the screen's own pixels, not a picture scaled up by Windows on a
     // high-DPI display: window sizes are in pixels)

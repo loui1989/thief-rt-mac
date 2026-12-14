@@ -74,7 +74,10 @@ struct sShown
    double started, until;
 };
 std::vector<sShown> g_shown;
-std::mutex g_mutex;
+// (aligned by hand: this file's structures are packed, as all the game's
+// are, a std::mutex too -- and the Mac's pthread_mutex_lock refuses one not
+// on its natural boundary: an exception, then abort)
+alignas(64) std::mutex g_mutex;
 
 double now_seconds()
 {
