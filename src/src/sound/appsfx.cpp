@@ -829,7 +829,19 @@ static bool _sfx_start_play(_sfx *fx, BOOL after_delay)
    const bool had = fx->pSnd != NULL;
    const bool r = _sfx_start_play_impl(fx, after_delay);
    if (r && !had && fx->pSnd)
+   {
       DarkSubtitleSoundStart(was, int(_sfx_get_hnd_from_ptr(fx)));
+      // (a test run's lines: where each was read from -- which language)
+      static const bool s_tell = getenv("THIEF_TEST_SAY") != NULL;
+      if (s_tell && fx->pRes)
+      {
+         char *where = NULL;
+         fx->pRes->GetCanonPathName(&where);
+         fprintf(stderr, "Sound: \"%s\" from %s\n", was, where ? where : "?");
+         if (where)
+            Free(where);
+      }
+   }
    const double ms = SfxNowMs() - t0;
    g_SoundPartMs[4] += ms;
    if (ms > g_SoundSlowStartMs) {

@@ -25,10 +25,12 @@ void DarkHudFrame(void) {}
 
 #include "../../unixsrc/kexui/kexui.h"
 
+#include <appsfx.h>
 #include <contentctx.h>
 #include <movie_backend.h>
 
 #include <dirent.h>
+
 
 #include <algorithm>
 #include <chrono>
@@ -677,6 +679,25 @@ void DarkHudSetReticle(bool on)
 // each frame of play
 void DarkHudFrame(void)
 {
+   // (a test run: THIEF_TEST_SAY=sample[,sample...] -- those lines said, five
+   // seconds into play and every three seconds after, the subtitles seen)
+   static const char* s_say = getenv("THIEF_TEST_SAY");
+   static double s_sayAt = -1.0;
+   if (s_say && *s_say) {
+      const double t = now_seconds();
+      if (s_sayAt < 0)
+         s_sayAt = t + 5.0;
+      else if (t >= s_sayAt) {
+         s_sayAt = t + 3.0;
+         std::string list = s_say;
+         const size_t comma = list.find(',');
+         const std::string one = list.substr(0, comma);
+         static std::string s_rest;
+         s_rest = comma == std::string::npos ? "" : list.substr(comma + 1);
+         s_say = s_rest.c_str();
+         fprintf(stderr, "Subtitles: test line %s (handle %d)\n", one.c_str(), SFX_Play_Raw(SFX_STATIC, nullptr, one.c_str()));
+      }
+   }
    int dw = 0, dh = 0;
    DarkRenderGetDrawableSize(&dw, &dh);
    if (dw <= 0 || dh <= 0)
