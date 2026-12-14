@@ -48,6 +48,10 @@ static bool gGamepadWasOwner = FALSE;
 static short gGamepadAxes[4] = {0, 0, 0, 0};
 static bool gGamepadCommandsRegistered = FALSE;
 static float gGamepadMenuCursorSpeed = 16.0f;
+// (the Remastered menus up: their items are stepped through with the left
+// stick, so the pointer follows the right stick alone -- drkkexui.cpp)
+EXTERN BOOL g_GamepadMenuLeftStickNav;
+BOOL g_GamepadMenuLeftStickNav = FALSE;
 static float gGamepadMenuCursorRemainderX = 0.0f;
 static float gGamepadMenuCursorRemainderY = 0.0f;
 static uint32_t gGamepadMenuMouseSources = 0;
@@ -389,8 +393,9 @@ static void MoveGamepadMenuCursor(const sGamepadState *state)
       state->left_y * state->left_y;
    const float rightMagnitude = state->right_x * state->right_x +
       state->right_y * state->right_y;
-   const float x = rightMagnitude > leftMagnitude ? state->right_x : state->left_x;
-   const float y = rightMagnitude > leftMagnitude ? state->right_y : state->left_y;
+   const bool right = g_GamepadMenuLeftStickNav || rightMagnitude > leftMagnitude;
+   const float x = right ? state->right_x : state->left_x;
+   const float y = right ? state->right_y : state->left_y;
    const float scaledX = x * (float)fabs(x) * gGamepadMenuCursorSpeed;
    const float scaledY = -y * (float)fabs(y) * gGamepadMenuCursorSpeed;
 

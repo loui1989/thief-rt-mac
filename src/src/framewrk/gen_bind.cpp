@@ -111,6 +111,12 @@ float g_joystickDeadzone = 0.05f;
 float g_rudderSensitivity = 1.0;
 float g_rudderDeadzone = 0.05f;
 static float g_gamepadLookSensitivity = 1.0f;
+// (the menus': each stick axis its own speed, and the turn reversible)
+static float g_gamepadTurnScale = 1.0f, g_gamepadLookScale = 1.0f;
+static int g_gamepadTurnInvert = 0;
+static int g_gamepadMenuLook = 0;
+static float g_gamepadMenuTurnScale, g_gamepadMenuLookScale;
+static int g_gamepadMenuInvertY;
 static float g_gamepadLookTurnSeconds = 1.0f;
 static int g_gamepadLookInvertY = 0;
 static float g_gamepadRunThreshold = 0.78f;
@@ -1143,8 +1149,8 @@ static char *GamepadTurnProc(const char *, const char *val, BOOL)
    BOOL freelook = (parse_float(g_pInputBinder->ProcessCmd("echo $freelook")) != 0.0);
    if (g_freelookon ^ freelook)
    {
-      headmoveSetGamepadTurn(value * g_gamepadLookSensitivity /
-         g_gamepadLookTurnSeconds);
+      headmoveSetGamepadTurn((g_gamepadTurnInvert ? -value : value) * g_gamepadLookSensitivity *
+         g_gamepadTurnScale / g_gamepadLookTurnSeconds);
       if (value != 0.0f)
          headmoveTouch();
    }
@@ -1177,7 +1183,7 @@ static char *GamepadLookProc(const char *, const char *val, BOOL)
       // The binding layer's Y axis uses screen-motion polarity, while the
       // gamepad backends normalize stick-up as positive.  Match normal mouse
       // look by reversing that value unless the explicit invert option is on.
-      const float value = axis * g_gamepadLookSensitivity /
+      const float value = axis * g_gamepadLookSensitivity * g_gamepadLookScale /
          g_gamepadLookTurnSeconds;
       headmoveSetGamepadLook(g_gamepadLookInvertY ? value : -value);
       if (axis != 0.0f)
@@ -1641,6 +1647,73 @@ static void InstallDefaultConsoleBinding(ulong context)
    if (old_context != context)
       g_pInputBinder->SetContext(old_context, TRUE);
 }
+
+// The menus' controller look: how fast the right stick turns and looks
+// (1 the engine's own speed) and whether either way is reversed
+void GenBindSetGamepadLook(float turn_scale, float look_scale, int invert_turn, int invert_look)
+{
+   g_gamepadMenuLook = 1;
+   g_gamepadMenuTurnScale = g_gamepadTurnScale = turn_scale < 0.05f ? 0.05f : turn_scale;
+   g_gamepadMenuLookScale = g_gamepadLookScale = look_scale < 0.05f ? 0.05f : look_scale;
+   g_gamepadTurnInvert = !!invert_turn;
+   g_gamepadMenuInvertY = g_gamepadLookInvertY = !!invert_look;
+   g_gamepadLookSensitivity = 1.0f;
+}
+
+#ifdef THIEF2_GAME
+// The game pad's controls as they come (bound on start where nothing else
+// is): what the menus' Reset puts back
+struct sGenBindGamepadDefault
+{
+   const char *control;
+   const char *command;
+};
+static const sGenBindGamepadDefault kGamepadDefaultBinds[] = {
+   {"pad_left_x", "gamepad_sidestep"},
+   {"pad_left_y", "gamepad_forward"},
+   {"pad_right_x", "gamepad_turn"},
+   {"pad_right_y", "gamepad_look"},
+   {"pad_a", "+jump"},
+   {"pad_b", "crouch"},
+   {"pad_x", "+use_item"},
+   {"pad_rt", "+use_weapon"},
+   {"pad_lt", "+block"},
+   {"pad_lb", "+gamepad_lean"},
+   {"pad_rb", "+gamepad_radial"},
+   {"pad_dpad_up", "gamepad_cycle_weapon 1"},
+   {"pad_dpad_down", "gamepad_cycle_weapon -1"},
+   {"pad_dpad_left", "gamepad_cycle_item -1"},
+   {"pad_dpad_right", "gamepad_cycle_item 1"},
+   {"pad_view", "automap"},
+   {"pad_menu", "sim_menu"},
+   {"pad_rightstick", "gamepad_force_sneak"},
+   {"pad_weapon_toggle", "toggle_weapon"},
+   {"pad_drop_item", "gamepad_drop_item"},
+   {"pad_speed_toggle", "gamepad_speed_toggle"},
+   {"pad_quick_save", "quick_save"},
+   {"pad_quick_load", "quick_load"},
+   {"pad_console", "toggle_command"},
+   {"pad_touch_leanforward", "+leanforward"},
+   {"pad_touch_clear_weapon", "clear_weapon"},
+   {"pad_touch_drop_item", "gamepad_drop_item"},
+   {"pad_touch_cycle_weapon", "touch_cycle_weapon"},
+   {"pad_touch_cycle_item", "touch_cycle_item"},
+   {NULL, NULL}
+};
+
+#endif
+
+// the index'th control a command has by default on the pad (NULL: no more)
+const char *GenBindGamepadDefault(const char *command, int index)
+{
+#ifdef THIEF2_GAME
+   for (const sGenBindGamepadDefault *b = kGamepadDefaultBinds; b->control; ++b)
+      if (!strcmp(b->command, command) && index-- == 0)
+         return b->control;
+#endif
+   return NULL;
+}
+
 #endif
 
 void InitIBVars ()
@@ -1744,43 +1817,8 @@ void InitIBVars ()
    config_get_int("gamepad_enable", &gamepad_enabled);
    if (gamepad_enabled)
    {
-      struct sDefaultGamepadBind
-      {
-         const char *control;
-         const char *command;
-      };
-      static const sDefaultGamepadBind gamepad_binds[] = {
-         {"pad_left_x", "gamepad_sidestep"},
-         {"pad_left_y", "gamepad_forward"},
-         {"pad_right_x", "gamepad_turn"},
-         {"pad_right_y", "gamepad_look"},
-         {"pad_a", "+jump"},
-         {"pad_b", "crouch"},
-         {"pad_x", "+use_item"},
-         {"pad_rt", "+use_weapon"},
-         {"pad_lt", "+block"},
-         {"pad_lb", "+gamepad_lean"},
-         {"pad_rb", "+gamepad_radial"},
-         {"pad_dpad_up", "gamepad_cycle_weapon 1"},
-         {"pad_dpad_down", "gamepad_cycle_weapon -1"},
-         {"pad_dpad_left", "gamepad_cycle_item -1"},
-         {"pad_dpad_right", "gamepad_cycle_item 1"},
-         {"pad_view", "automap"},
-         {"pad_menu", "sim_menu"},
-         {"pad_rightstick", "gamepad_force_sneak"},
-         {"pad_weapon_toggle", "toggle_weapon"},
-         {"pad_drop_item", "gamepad_drop_item"},
-         {"pad_speed_toggle", "gamepad_speed_toggle"},
-         {"pad_quick_save", "quick_save"},
-         {"pad_quick_load", "quick_load"},
-         {"pad_console", "toggle_command"},
-         {"pad_touch_leanforward", "+leanforward"},
-         {"pad_touch_clear_weapon", "clear_weapon"},
-         {"pad_touch_drop_item", "gamepad_drop_item"},
-         {"pad_touch_cycle_weapon", "touch_cycle_weapon"},
-         {"pad_touch_cycle_item", "touch_cycle_item"},
-         {NULL, NULL}
-      };
+      typedef sGenBindGamepadDefault sDefaultGamepadBind;
+      const sDefaultGamepadBind* gamepad_binds = kGamepadDefaultBinds;
 
       // Earlier portable builds wrote these defaults into user.bnd.  Upgrade
       // only exact known defaults so the new shared layout takes effect while
@@ -1873,6 +1911,13 @@ void InitIBVars ()
    if (g_gamepadLookTurnSeconds < 0.25f) g_gamepadLookTurnSeconds = 0.25f;
    if (g_gamepadLookTurnSeconds > 4.0f) g_gamepadLookTurnSeconds = 4.0f;
    config_get_int("gamepad_look_invert_y", &g_gamepadLookInvertY);
+   if (g_gamepadMenuLook)
+   {
+      g_gamepadLookSensitivity = 1.0f;
+      g_gamepadTurnScale = g_gamepadMenuTurnScale;
+      g_gamepadLookScale = g_gamepadMenuLookScale;
+      g_gamepadLookInvertY = g_gamepadMenuInvertY;
+   }
    config_get_float("gamepad_run_threshold", &g_gamepadRunThreshold);
    if (g_gamepadRunThreshold < 0.55f) g_gamepadRunThreshold = 0.55f;
    if (g_gamepadRunThreshold > 0.95f) g_gamepadRunThreshold = 0.95f;

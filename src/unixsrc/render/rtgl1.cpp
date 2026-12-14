@@ -1461,6 +1461,7 @@ struct FrameTexture {
    std::vector<uint8_t> raw, rawPalette;
    int rawDepth = 0;
    bool rawScene = false;
+   RgSamplerFilter filter = RG_SAMPLER_FILTER_NEAREST;
    void upload()
    {
       dirty = false;
@@ -1476,7 +1477,7 @@ struct FrameTexture {
          .pTextureName = name,
          .pPixels = rgba.data(),
          .size = {uint32_t(width), uint32_t(height)},
-         .filter = RG_SAMPLER_FILTER_NEAREST,
+         .filter = filter,
          .addressModeU = RG_SAMPLER_ADDRESS_MODE_CLAMP,
          .addressModeV = RG_SAMPLER_ADDRESS_MODE_CLAMP,
       };
@@ -1485,6 +1486,16 @@ struct FrameTexture {
 };
 FrameTexture g_canvasTex{"dark.canvas"};
 FrameTexture g_movieTex{"dark.movie"};
+
+// The pictures over the view in play (runtime.h's DarkRenderSetHudLayer):
+// the subtitles, the reticle
+struct HudLayer {
+   FrameTexture tex;
+   float x = 0, y = 0, w = 0, h = 0;
+   unsigned serial = ~0u;
+   double touched = -1.0;
+};
+HudLayer g_hud[4] = {{{"dark.hud0"}}, {{"dark.hud1"}}, {{"dark.hud2"}}, {{"dark.hud3"}}};
 
 // ---- frame state ------------------------------------------------------------
 
@@ -4740,6 +4751,8 @@ void Close()
    g_retired.clear();
    g_retiredOrder.clear();
    g_canvasTex.provided = g_movieTex.provided = false;
+   for (HudLayer &l : g_hud)
+      l.tex.provided = false, l.tex.dirty = true;
    g_ui.fontProvided = false;
 }
 
@@ -7327,9 +7340,47 @@ void Present(int drawableWidth, int drawableHeight, bool vsync)
       upload_2d(0x2ffffff01ull, q, 6, g_canvasTex.provided ? g_canvasTex.name : nullptr,
                 g_canvas.scene, g_canvas.width, g_canvas.height, vp);
    }
+   if (scene) {
+      // the subtitles, the reticle: over the view and its canvas, under the panel
+      const double t = now_seconds();
+      const Rect full{0, 0, float(g_drawableW), float(g_drawableH)};
+      for (int i = 0; i < 4; ++i) {
+         HudLayer &l = g_hud[i];
+         if (l.touched < 0 || t - l.touched > 0.2 || l.tex.rgba.empty())
+            continue;
+         if (l.tex.dirty || !l.tex.provided)
+            l.tex.upload();
+         if (!l.tex.provided)
+            continue;
+         RgPrimitiveVertex q[6];
+         quad(q, l.x, l.y, l.x + l.w, l.y + l.h, pack_color(1, 1, 1, 1));
+         upload_2d(0x2ffffff20ull + uint64_t(i), q, 6, l.tex.name, true, g_drawableW, g_drawableH, full);
+      }
+   }
    draw_ui(scene);
    draw_frame(scene);
    g_canvas.valid = false;
+}
+
+void SetHudLayer(int slot, const void *rgba, int pw, int ph, float x, float y, float w, float h,
+                 unsigned serial)
+{
+   if (slot < 0 || slot >= 4)
+      return;
+   HudLayer &l = g_hud[slot];
+   if (!rgba || pw <= 0 || ph <= 0) {
+      l.touched = -1.0;
+      return;
+   }
+   l.x = x, l.y = y, l.w = w, l.h = h;
+   l.touched = now_seconds();
+   if (serial == l.serial && l.tex.width == pw && l.tex.height == ph)
+      return;
+   l.serial = serial;
+   l.tex.width = pw, l.tex.height = ph;
+   l.tex.filter = RG_SAMPLER_FILTER_LINEAR;
+   l.tex.rgba.assign(static_cast<const uint8_t *>(rgba), static_cast<const uint8_t *>(rgba) + size_t(pw) * ph * 4);
+   l.tex.dirty = true;
 }
 
 } // namespace darkrt

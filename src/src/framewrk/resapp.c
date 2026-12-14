@@ -122,6 +122,44 @@ void LGAPI ResSysRefreshContentPath(void)
    SafeRelease(pResMan);
 }
 
+// The variants searched for in each folder, in order: the speech's language
+// (voice_language: the Remastered's French or German speech, in
+// snd/<voice>/French and German beside English) before the game's own
+// language, then the install's variant_path, then the folder itself. The
+// one search path every other one shares (they hold it, not a copy), so a
+// change of voice reaches the sound search at once.
+static ISearchPath *gVariantPath = NULL;
+
+static void variant_path_string(char *buf, int size)
+{
+   char lang[80] = "english", voice[80] = "", extra[80] = "";
+   config_get_raw("language", lang, sizeof(lang));
+   config_get_raw("voice_language", voice, sizeof(voice));
+   config_get_raw("variant_path", extra, sizeof(extra));
+   lang[sizeof(lang) - 1] = voice[sizeof(voice) - 1] = extra[sizeof(extra) - 1] = '\0';
+   if (voice[0] && stricmp(voice, lang))
+      snprintf(buf, size, "%s;%s;%s;.", voice, lang, extra);
+   else
+      snprintf(buf, size, "%s;%s;.", lang, extra);
+}
+
+void LGAPI ResSysSetVoiceLanguage(const char *voice)
+{
+   char buf[256];
+   IResMan *pResMan;
+   config_set_string("voice_language", voice && voice[0] ? voice : "");
+   if (!gVariantPath)
+      return;
+   variant_path_string(buf, sizeof(buf));
+   ISearchPath_Clear(gVariantPath);
+   ISearchPath_AddPath(gVariantPath, buf);
+   pResMan = AppGetObj(IResMan);
+   if (pResMan) {
+      IResMan_GlobalRefresh(pResMan);
+      SafeRelease(pResMan);
+   }
+}
+
 static STDMETHODIMP InitFunc(IUnknown* goof)
 {
    char path[DARK_LIMIT_RUNTIME_SEARCH_PATH_CHARS];
@@ -146,15 +184,11 @@ static STDMETHODIMP InitFunc(IUnknown* goof)
    // Set up the variant path for language 
    if (config_get_raw("language",path,sizeof(path)))
    {
-      char extra[80] = ""; 
-      ISearchPath* vpath = NULL; 
-      char buf[64]; 
+      char buf[256]; 
 
-      config_get_raw("variant_path",extra,sizeof(extra));
-      sprintf(buf,"%s;%s;.",path,extra); 
-      vpath = IResMan_NewSearchPath(pResMan,buf);
-      IResMan_SetDefaultVariants(pResMan,vpath); 
-      SafeRelease(vpath); 
+      variant_path_string(buf, sizeof(buf));
+      gVariantPath = IResMan_NewSearchPath(pResMan,buf);
+      IResMan_SetDefaultVariants(pResMan,gVariantPath); 
    }
 
    ConfigureContextPath(pResMan, dataPath);
@@ -185,6 +219,7 @@ static STDMETHODIMP InitFunc(IUnknown* goof)
 STDMETHODIMP ShutdownFunc(IUnknown* goof)
 {
    SafeRelease(gContextPath);
+   SafeRelease(gVariantPath);
 
    if (config_is_defined("report_resource_stats")) {
       IResMan *pResMan = AppGetObj(IResMan);

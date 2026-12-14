@@ -14,6 +14,7 @@ EXTERN void LGAPI ResSysCreate(void);
 // Rebuilds the named-resource roots after the in-engine content picker has
 // republished resname_base. Existing search paths observe the new context.
 EXTERN void LGAPI ResSysRefreshContentPath(void);
+EXTERN void LGAPI ResSysSetVoiceLanguage(const char *voice);
 // how many times the content search path was set: anything bound to a
 // resource under the old one (the game's string tables) binds again
 EXTERN int g_ResContentGeneration;

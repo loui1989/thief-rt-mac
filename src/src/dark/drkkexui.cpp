@@ -16,6 +16,7 @@ void DarkKexUIPanelExit(void) {}
 void DarkKexUILoading(BOOL, BOOL, void (*)(void), void (*)(void)) {}
 void DarkKexUILoadProgress(double) {}
 void DarkKexUIRefreshGoals(void) {}
+void DarkKexUIOptionsReady(void) {}
 
 #else
 
@@ -73,6 +74,8 @@ extern "C" {
 #include <gamma.h>
 #include <gen_bind.h>
 #include <inpbnd_i.h>
+#include <resapp.h>
+#include <gamepad.h>
 
 #include <algorithm>
 #include <cctype>
@@ -101,6 +104,15 @@ bool DarkRenderSetFullscreen(bool enabled);
 void DarkRenderSetUIEventHook(bool (*hook)(const void* sdlEvent));
 void DarkRenderGetDrawableSize(int* width, int* height);
 void DarkRenderGetWindowSize(int* width, int* height);
+
+// the Remastered's Game, Audio and Controls options that reach into the game
+extern "C" float g_PlayerBobFactor;                                          // phmotion.cpp
+void DarkSubtitlesSetOptions(bool dialogue, bool monologue, bool barks, bool nonverbal,
+                             bool cutscenes);                                // drksubtl.cpp
+void DarkHudSetReticle(bool on);                                             // drksubtl.cpp
+const char* GenBindGamepadDefault(const char* command, int index);           // gen_bind.cpp
+void GenBindSetGamepadLook(float turnScale, float lookScale, int invertTurn, int invertLook);
+extern "C" BOOL g_GamepadMenuLeftStickNav;                                   // joypoll.cpp
 
 namespace {
 
@@ -594,6 +606,8 @@ EXTERN void DarkInvSetItemTimeout(int ms);
 EXTERN int DarkInvGetItemTimeout(void);
 
 void apply_master_volume();
+void apply_subtitle_options();
+void apply_pad_options();
 
 // the renderer for the next start (renderer.txt beside rt/, as run.sh reads it)
 std::string renderer_file()
@@ -871,7 +885,39 @@ void option_set(const char* name, const char* value)
    } else if (!strcmp(name, "g_muteOnFocusLost")) {
       g_muteOnFocusLost = atoi(value) != 0;
       apply_master_volume();
-   }
+   } else if (!strcmp(name, "bob_factor"))
+      g_PlayerBobFactor = std::clamp(f, 0.0f, 1.0f);
+   else if (!strcmp(name, "reticule_enabled"))
+      DarkHudSetReticle(atoi(value) != 0);
+   else if (!strcmp(name, "snd_voice_language")) {
+      // (the Remastered's French and German speech: snd/<voice>/French, German)
+      const char* v = !_stricmp(value, "french") ? "french" : !_stricmp(value, "german") ? "german" : "english";
+      ResSysSetVoiceLanguage(v);
+   } else if (!strcmp(name, "enable_subtitles") || !strcmp(name, "enable_nonverbal") ||
+              !strcmp(name, "enable_sub_bark") || !strcmp(name, "enable_sub_info") || !strcmp(name, "cc_enable"))
+      apply_subtitle_options();
+   else if (!strncmp(name, "joystick_", 9) || !strncmp(name, "g_vibration", 11))
+      apply_pad_options();
+}
+
+// the subtitles' kinds, as the Audio page has them
+void apply_subtitle_options()
+{
+   auto on = [](const char* n) { return atoi(option_get(n)) != 0; };
+   DarkSubtitlesSetOptions(on("enable_subtitles"), on("enable_sub_info"), on("enable_sub_bark"),
+                           on("enable_nonverbal"), on("cc_enable"));
+}
+
+// the controller's options, as the Controls page has them (the Remastered's
+// look speeds 0.5..4, 2 across and 1.5 up and down as they come: the
+// engine's own speed at 2)
+void apply_pad_options()
+{
+   auto get = [](const char* n) { return float(atof(option_get(n))); };
+   GenBindSetGamepadLook(get("joystick_sensitivity_x") / 2.0f, get("joystick_sensitivity_y") / 2.0f,
+                         get("joystick_invert_turn") != 0.0f, get("joystick_invert_look") != 0.0f);
+   GamepadSetMenuOptions(get("joystick_deadzone_left"), get("joystick_deadzone_right"),
+                         get("joystick_swapsticks") != 0.0f, get("g_vibration") != 0.0f, get("g_vibrationVolume"));
 }
 
 // the master volume as set, or none while the window is out of focus (if so asked)
@@ -913,6 +959,7 @@ void options_ready()
    done = true;
    g_binderReady = true;
    options_load();
+   apply_subtitle_options();   // (the films' overlay set up, whatever was kept)
    kexui::ThiefOptionsRefresh();
 }
 
@@ -957,9 +1004,23 @@ bool lr_modifier(const char* c)
 }
 
 // a control as people call it: "mouse1" Left Mouse, "keypad_up" Keypad Up, "w" W
+bool pad_control(const std::string& c)
+{
+   return !c.compare(0, 4, "pad_");
+}
+
 std::string pretty_control(const std::string& c)
 {
    static const struct { const char* name; const char* shown; } kNames[] = {
+      // (the pad's, by where they are: A the bottom face button, Y the top --
+      // Cross and Triangle on a PlayStation pad, B and X on a Switch's)
+      {"pad_a", "A"}, {"pad_b", "B"}, {"pad_x", "X"}, {"pad_y", "Y"}, {"pad_lb", "LB"}, {"pad_rb", "RB"},
+      {"pad_lt", "LT"}, {"pad_rt", "RT"}, {"pad_view", "View"}, {"pad_menu", "Menu"},
+      {"pad_leftstick", "Left Stick"}, {"pad_rightstick", "Right Stick"}, {"pad_dpad_up", "D-pad Up"},
+      {"pad_dpad_down", "D-pad Down"}, {"pad_dpad_left", "D-pad Left"}, {"pad_dpad_right", "D-pad Right"},
+      {"pad_weapon_toggle", "Y (tap)"}, {"pad_drop_item", "Y (hold)"}, {"pad_speed_toggle", "Left Stick (tap)"},
+      {"pad_quick_save", "Left Stick+Y"}, {"pad_quick_load", "Left Stick+B"}, {"pad_left_x", "Left Stick"},
+      {"pad_left_y", "Left Stick"}, {"pad_right_x", "Right Stick"}, {"pad_right_y", "Right Stick"},
       {"mouse1", "Left Mouse"}, {"mouse2", "Right Mouse"}, {"mouse3", "Middle Mouse"}, {"mouse4", "Mouse 4"},
       {"mouse_wheel", "Mouse Wheel"}, {"mousedouble1", "Double Left Mouse"}, {"mousedouble2", "Double Right Mouse"},
       {"shift", "Shift"}, {"ctrl", "Ctrl"}, {"alt", "Alt"}, {"esc", "Esc"}, {"enter", "Enter"},
@@ -1002,11 +1063,13 @@ std::vector<std::string> controls_for(const char* cmd)
    return out;
 }
 
-const char* bind_keys(const char* cmd)
+const char* bind_keys(const char* cmd, bool pad)
 {
    static std::string text;
    text.clear();
    for (const std::string& control : controls_for(cmd)) {
+      if (pad_control(control) != pad || control == "pad_console")
+         continue;
       char parts[4][32];
       long n = 0;
       std::string copy = control;
@@ -1017,13 +1080,13 @@ const char* bind_keys(const char* cmd)
          skip = skip || lr_modifier(parts[i]);
          shown += (i ? "+" : "") + pretty_control(parts[i]);
       }
-      if (!skip && !shown.empty())
+      if (!skip && !shown.empty() && text.find(shown + "\n") == std::string::npos)
          text += shown + "\n";
    }
    return text.c_str();
 }
 
-void bind_clear(const char* cmd)
+void bind_clear(const char* cmd, bool pad)
 {
    if (!g_pInputBinder || !g_binderReady)
       return;
@@ -1031,18 +1094,30 @@ void bind_clear(const char* cmd)
    g_pInputBinder->GetContext(&old);
    g_pInputBinder->SetContext(HK_GAME_MODE, FALSE);
    for (const std::string& control : controls_for(cmd)) {
+      if (pad_control(control) != pad)
+         continue;
       std::string line = "unbind " + control;
       g_pInputBinder->ProcessCmd(line.c_str());
    }
    g_pInputBinder->SetContext(old, FALSE);
 }
 
-// its keys as dark.bnd (the game's own defaults) has them
-void bind_reset(const char* cmd)
+// its keys as dark.bnd (the game's own defaults) has them; its pad buttons
+// as the engine's pad layout has them
+void bind_reset(const char* cmd, bool pad)
 {
    if (!g_pInputBinder || !g_binderReady || !cmd)
       return;
-   bind_clear(cmd);
+   bind_clear(cmd, pad);
+   if (pad) {
+      ulong old = 0;
+      g_pInputBinder->GetContext(&old);
+      g_pInputBinder->SetContext(HK_GAME_MODE, FALSE);
+      for (int i = 0; const char* control = GenBindGamepadDefault(cmd, i); ++i)
+         g_pInputBinder->Bind((char*)control, (char*)cmd);
+      g_pInputBinder->SetContext(old, FALSE);
+      return;
+   }
    const char* base = DarkContentBasePath();
    FILE* f = fopen((std::string(base ? base : ".") + "/dark.bnd").c_str(), "r");
    if (!f)
@@ -1060,7 +1135,7 @@ void bind_reset(const char* cmd)
          what.pop_back();
       if (what.size() >= 2 && what.front() == '"' && what.back() == '"')
          what = what.substr(1, what.size() - 2);
-      if (what == cmd) {
+      if (what == cmd && !pad_control(control)) {
          const std::string bind = std::string("bind ") + control + " " + rest;
          g_pInputBinder->ProcessCmd(bind.c_str());
       }
@@ -1069,10 +1144,20 @@ void bind_reset(const char* cmd)
    g_pInputBinder->SetContext(old, FALSE);
 }
 
+bool g_trapPad = false;
+
 BOOL bind_filter(char* control, const char*, void*)
 {
-   // Escape: never mind (as the classic options had it)
+   // Escape: never mind (as the classic options had it); and the pad page
+   // takes the pad's buttons only, the keyboard's page none of them
    if (!strcmp(control, "esc") || !strcmp(control, "joy_move") || !strcmp(control, "scroll_lock"))
+      return FALSE;
+   const bool pad = pad_control(control);
+   if (pad != g_trapPad || !strcmp(control, "pad_console") || !strcmp(control, "pad_menu"))
+      return FALSE;
+   // (the sticks: steering, not buttons)
+   const size_t n = strlen(control);
+   if (pad && n > 2 && control[n - 2] == '_' && (control[n - 1] == 'x' || control[n - 1] == 'y'))
       return FALSE;
    return TRUE;
 }
@@ -1085,8 +1170,9 @@ void bind_done(BOOL)
    kexui::BindCaptureDone();
 }
 
-void bind_start(const char* cmd)
+void bind_start(const char* cmd, bool pad)
 {
+   g_trapPad = pad;
    if (!g_pInputBinder || !g_binderReady || g_trapping || !cmd) {
       kexui::BindCaptureDone();
       return;
@@ -1524,8 +1610,72 @@ bool ui_event_hook(const void* ev)
    return kexui::HandleSDLEvent(ev);
 }
 
+// A game pad in the menus: the D-pad (and the left stick, a step at a time)
+// moves between the page's items, A presses (or clicks where the pointer is,
+// if a stick moved the pointer since), B goes back, the rest are KEX's own
+// buttons for the pages (X, Y, the shoulders and triggers, Start, View).
+void pad_frame()
+{
+   struct sPadMap { int bit; const char* kex; int scancode; };
+   static const sPadMap kMap[] = {
+      {kGamepadButtonDpadUp, nullptr, SDL_SCANCODE_UP},       {kGamepadButtonDpadDown, nullptr, SDL_SCANCODE_DOWN},
+      {kGamepadButtonDpadLeft, nullptr, SDL_SCANCODE_LEFT},   {kGamepadButtonDpadRight, nullptr, SDL_SCANCODE_RIGHT},
+      {kGamepadButtonA, nullptr, SDL_SCANCODE_RETURN},        {kGamepadButtonB, nullptr, SDL_SCANCODE_ESCAPE},
+      {kGamepadButtonX, "face_left", 0},                      {kGamepadButtonY, "face_up", 0},
+      {kGamepadButtonLeftShoulder, "leftshoulder", 0},        {kGamepadButtonRightShoulder, "rightshoulder", 0},
+      {kGamepadButtonLeftTrigger, "lefttrigger", 0},          {kGamepadButtonRightTrigger, "righttrigger", 0},
+      {kGamepadButtonMenu, "start", 0},                       {kGamepadButtonView, "back", 0},
+   };
+   static uint32_t s_prev = 0;
+   static double s_repeat[4] = {0, 0, 0, 0};
+   static bool s_pointer = false, s_clicking = false;
+   const sGamepadState* st = GamepadGetState(GamepadGetActiveIndex());
+   uint32_t b = st && st->connected ? st->buttons : 0;
+   if (g_trapping || kexui::BindCapturing()) {
+      // (the binder has the pad's next button)
+      s_prev = b;
+      return;
+   }
+   if (st && st->connected) {
+      if (std::fabs(st->right_x) + std::fabs(st->right_y) > 0.25f)
+         s_pointer = true;
+      // the left stick as the D-pad
+      if (st->left_y > 0.6f) b |= 1u << kGamepadButtonDpadUp;
+      if (st->left_y < -0.6f) b |= 1u << kGamepadButtonDpadDown;
+      if (st->left_x < -0.6f) b |= 1u << kGamepadButtonDpadLeft;
+      if (st->left_x > 0.6f) b |= 1u << kGamepadButtonDpadRight;
+   }
+   const double now = seconds_now();
+   for (int i = 0; i < int(sizeof(kMap) / sizeof(kMap[0])); ++i) {
+      const uint32_t bit = 1u << kMap[i].bit;
+      const bool down = (b & bit) != 0, was = (s_prev & bit) != 0;
+      if (down == was) {
+         // (the D-pad held: again, a little later, then quickly)
+         if (down && i < 4 && now >= s_repeat[i]) {
+            s_repeat[i] = now + 0.09;
+            kexui::Key(kMap[i].scancode, true, 0);
+            kexui::Key(kMap[i].scancode, false, 0);
+         }
+         continue;
+      }
+      if (i < 4) {
+         s_pointer = false;
+         s_repeat[i] = now + 0.4;
+      }
+      if (kMap[i].bit == kGamepadButtonA && (down ? s_pointer : s_clicking)) {
+         s_clicking = down;
+         kexui::MouseButton(0, down, 0);
+      } else if (kMap[i].kex)
+         kexui::PadButton(kMap[i].kex, down);
+      else
+         kexui::Key(kMap[i].scancode, down, 0);
+   }
+   s_prev = b;
+}
+
 void ui_frame()
 {
+   pad_frame();
    int dw = 0, dh = 0, ww = 0, wh = 0, w = 0, h = 0;
    DarkRenderGetDrawableSize(&dw, &dh);
    DarkRenderGetWindowSize(&ww, &wh);
@@ -1564,12 +1714,14 @@ protected:
             kexui::CloseAll();
             kexui::PushMenu(mStart.c_str());
             DarkRenderSetUIEventHook(ui_event_hook);
+            g_GamepadMenuLeftStickNav = TRUE;
             Frame();
             break;
          case kMsgResumeMode:
             if (!kexui::Showing())
                kexui::PushMenu(mStart.c_str());
             DarkRenderSetUIEventHook(ui_event_hook);
+            g_GamepadMenuLeftStickNav = TRUE;
             Frame();
             break;
          case kMsgNormalFrame:
@@ -1583,6 +1735,7 @@ protected:
             break;
          case kMsgSuspendMode:
          case kMsgExitMode:
+            g_GamepadMenuLeftStickNav = FALSE;
             DarkRenderSetUIEventHook(nullptr);
             DarkRenderSetUIFrame(nullptr, 0, 0);
             if (msg == kMsgExitMode)
@@ -1656,6 +1809,14 @@ void DarkKexUITerm(void)
 BOOL DarkKexUIOn(void)
 {
    return g_on;
+}
+
+// (play started with no menu before it -- quickstart, a test run: the
+// options kept are applied all the same)
+void DarkKexUIOptionsReady(void)
+{
+   if (g_on)
+      options_ready();
 }
 
 BOOL DarkKexUIPanelEnter(const char* page)

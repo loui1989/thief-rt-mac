@@ -75,6 +75,12 @@ void GamepadSetActive(int active);
 void GamepadSetRumble(unsigned index, float low, float high);
 void GamepadStopAllRumble(void);
 
+// The menus' controller options (the Remastered's Controls page): the
+// sticks' dead zones (0..1 of the throw), the sticks swapped, rumble on and
+// how strong (0..1)
+void GamepadSetMenuOptions(float left_deadzone, float right_deadzone, int swap_sticks, int rumble,
+                           float rumble_scale);
+
 #ifdef __cplusplus
 }
 #endif

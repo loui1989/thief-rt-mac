@@ -676,8 +676,13 @@ void _sfx_basic_setup(int which, _sfx *newfx, int type, sfx_parm *parm, const ch
 #endif
 }
 
+// (drksubtl.cpp: a voice's line, its subtitle shown while it plays)
+extern "C" void DarkSubtitleSoundStart(const char *name, int handle);
+extern "C" void DarkSubtitleSoundEnd(int handle);
+
 static void _sfx_cleanup_fx(_sfx *fx, BOOL make_callback)
 {
+   DarkSubtitleSoundEnd(int(_sfx_get_hnd_from_ptr(fx)));
    snd_mprintf(("Cleanup %d: type %d IRes %x (%d) snd %x name %s%s (%d %x %d)\n",
                 _sfx_get_hnd_from_ptr(fx),fx->type,fx->pRes,GetRefCount(fx->pRes),fx->pSnd,fx->name,(fx->flags&SFXFLG_ASYNCHWAIT)?" InAsychQueue":"",
                 make_callback&&fx->parm.end_callback,fx->ID,fx->parm.user_data));
@@ -821,7 +826,10 @@ static bool _sfx_start_play(_sfx *fx, BOOL after_delay)
    char was[64];
    strncpy(was, name, sizeof(was) - 1);
    was[sizeof(was) - 1] = 0;
+   const bool had = fx->pSnd != NULL;
    const bool r = _sfx_start_play_impl(fx, after_delay);
+   if (r && !had && fx->pSnd)
+      DarkSubtitleSoundStart(was, int(_sfx_get_hnd_from_ptr(fx)));
    const double ms = SfxNowMs() - t0;
    g_SoundPartMs[4] += ms;
    if (ms > g_SoundSlowStartMs) {

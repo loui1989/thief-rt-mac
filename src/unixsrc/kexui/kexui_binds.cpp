@@ -46,6 +46,7 @@ public:
    }
    void Refresh() { m_shown = "\x01"; }
    std::string Command() const { return GetAttribute<Rml::String>("command", ""); }
+   bool Pad() const { return GetAttribute<Rml::String>("filter", "") == "gamepad"; }
 
 protected:
    void OnUpdate() override
@@ -61,7 +62,7 @@ protected:
          label->SetInnerRML(escape(text));
          m_keys = AppendChild(Rml::Factory::InstanceElement(this, "*", "shock2_bindbuttons", Rml::XMLAttributes()));
       }
-      const std::string keys = g_hooks.keys ? g_hooks.keys(Command().c_str()) : "";
+      const std::string keys = g_hooks.keys ? g_hooks.keys(Command().c_str(), Pad()) : "";
       if (keys != m_shown) {
          m_shown = keys;
          std::string rml;
@@ -93,10 +94,10 @@ protected:
          if (key == Rml::Input::KI_RETURN || key == Rml::Input::KI_NUMPADENTER)
             Capture();
          else if (key == Rml::Input::KI_BACK && g_hooks.reset) {
-            g_hooks.reset(Command().c_str());
+            g_hooks.reset(Command().c_str(), Pad());
             Refresh();
          } else if (key == Rml::Input::KI_DELETE && g_hooks.clear) {
-            g_hooks.clear(Command().c_str());
+            g_hooks.clear(Command().c_str(), Pad());
             Refresh();
          }
       }
@@ -111,7 +112,7 @@ private:
       SetPseudoClass("editing", true);
       if (Rml::Context *c = GetContext())
          c->ActivateTheme("binding", true);
-      g_hooks.start(Command().c_str());
+      g_hooks.start(Command().c_str(), Pad());
    }
 
    Rml::Element *m_keys = nullptr;
@@ -133,7 +134,7 @@ int binds_reset_focused(lua_State *)
 {
    if (KexBind *b = focused_bind())
       if (g_hooks.reset) {
-         g_hooks.reset(b->Command().c_str());
+         g_hooks.reset(b->Command().c_str(), b->Pad());
          b->Refresh();
       }
    return 0;
@@ -143,7 +144,7 @@ int binds_clear_focused(lua_State *)
 {
    if (KexBind *b = focused_bind())
       if (g_hooks.clear) {
-         g_hooks.clear(b->Command().c_str());
+         g_hooks.clear(b->Command().c_str(), b->Pad());
          b->Refresh();
       }
    return 0;
@@ -155,7 +156,7 @@ int binds_resetall(lua_State *)
    for (Rml::Element *e : g_live) {
       KexBind *b = static_cast<KexBind *>(e);
       if (g_hooks.reset)
-         g_hooks.reset(b->Command().c_str());
+         g_hooks.reset(b->Command().c_str(), b->Pad());
       b->Refresh();
    }
    return 0;

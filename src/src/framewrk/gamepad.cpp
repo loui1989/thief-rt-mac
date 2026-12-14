@@ -23,7 +23,13 @@ typedef struct sGamepadSettings
    int preferred_index;
    int auto_select;
    int rumble;
+   int swap_sticks;
+   float rumble_scale;
 } sGamepadSettings;
+
+// (the menus' choices, kept over a LoadSettings)
+static int g_menu_options_set;
+static sGamepadSettings g_menu_options;
 
 static sGamepadState g_states[GAMEPAD_MAX_CONTROLLERS];
 static const sGamepadBackendOps *g_backend;
@@ -114,6 +120,16 @@ static void LoadSettings(void)
    if (config_get_int("gamepad_index", &g_settings.preferred_index))
       g_settings.auto_select = 0;
    config_get_int("gamepad_rumble", &g_settings.rumble);
+   g_settings.swap_sticks = 0;
+   g_settings.rumble_scale = 1.0f;
+   if (g_menu_options_set)
+   {
+      g_settings.left_deadzone = g_menu_options.left_deadzone;
+      g_settings.right_deadzone = g_menu_options.right_deadzone;
+      g_settings.swap_sticks = g_menu_options.swap_sticks;
+      g_settings.rumble = g_menu_options.rumble;
+      g_settings.rumble_scale = g_menu_options.rumble_scale;
+   }
 
    g_settings.left_deadzone = Clamp(g_settings.left_deadzone, 0.0f, 0.95f);
    g_settings.right_deadzone = Clamp(g_settings.right_deadzone, 0.0f, 0.95f);
@@ -246,6 +262,15 @@ void GamepadUpdate(void)
          g_states[i].buttons_pressed = 0;
          g_states[i].buttons_released = 0;
          continue;
+      }
+
+      if (g_settings.swap_sticks)
+      {
+         const int lx = raw.left_x, ly = raw.left_y;
+         raw.left_x = raw.right_x;
+         raw.left_y = raw.right_y;
+         raw.right_x = lx;
+         raw.right_y = ly;
       }
 
       sGamepadState next = {};
@@ -383,7 +408,26 @@ void GamepadSetRumble(unsigned index, float low, float high)
 {
    if (!g_backend || !g_active || !g_settings.rumble || index >= GAMEPAD_MAX_CONTROLLERS)
       return;
-   g_backend->rumble(index, Clamp(low, 0.0f, 1.0f), Clamp(high, 0.0f, 1.0f));
+   g_backend->rumble(index, Clamp(low * g_settings.rumble_scale, 0.0f, 1.0f),
+                     Clamp(high * g_settings.rumble_scale, 0.0f, 1.0f));
+}
+
+void GamepadSetMenuOptions(float left_deadzone, float right_deadzone, int swap_sticks, int rumble,
+                           float rumble_scale)
+{
+   g_menu_options.left_deadzone = Clamp(left_deadzone, 0.0f, 0.95f);
+   g_menu_options.right_deadzone = Clamp(right_deadzone, 0.0f, 0.95f);
+   g_menu_options.swap_sticks = !!swap_sticks;
+   g_menu_options.rumble = !!rumble;
+   g_menu_options.rumble_scale = Clamp(rumble_scale, 0.0f, 1.0f);
+   g_menu_options_set = 1;
+   g_settings.left_deadzone = g_menu_options.left_deadzone;
+   g_settings.right_deadzone = g_menu_options.right_deadzone;
+   g_settings.swap_sticks = g_menu_options.swap_sticks;
+   g_settings.rumble = g_menu_options.rumble;
+   g_settings.rumble_scale = g_menu_options.rumble_scale;
+   if (!g_settings.rumble)
+      GamepadStopAllRumble();
 }
 
 void GamepadStopAllRumble(void)

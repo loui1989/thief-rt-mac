@@ -183,6 +183,18 @@ bool WaitForFrame(MovieClock::time_point start, double seconds)
 }
 #endif
 
+static void (*g_overlayBegin)(const char *path) = nullptr;
+static void (*g_overlayDraw)(unsigned char *rgba, int width, int height, int rowBytes,
+                             double seconds) = nullptr;
+
+void MovieBackendSetOverlay(void (*begin)(const char *path),
+                            void (*draw)(unsigned char *rgba, int width, int height, int rowBytes,
+                                         double seconds))
+{
+    g_overlayBegin = begin;
+    g_overlayDraw = draw;
+}
+
 bool MovieBackendPlaySynchronous(const char *legacyPath, int volume)
 {
 #ifdef __ANDROID__
@@ -226,6 +238,8 @@ bool MovieBackendPlaySynchronous(const char *legacyPath, int volume)
     return false;
 #else
     const std::string path = NativeMoviePath(legacyPath);
+    if (g_overlayBegin)
+        g_overlayBegin(legacyPath);
     AVFormatContext *format = nullptr;
     Decoder video;
     Decoder audio;
@@ -326,6 +340,9 @@ bool MovieBackendPlaySynchronous(const char *legacyPath, int volume)
                     (timestamp - firstVideoTimestamp) *
                     av_q2d(format->streams[video.stream]->time_base);
                 keepPlaying = WaitForFrame(start, std::max(seconds, 0.0));
+                if (keepPlaying && g_overlayDraw)
+                    g_overlayDraw(rgba.data(), video.context->width, video.context->height,
+                                  video.context->width * 4, std::max(seconds, 0.0));
                 if (keepPlaying)
                 {
                     played = DarkRenderPresentMovieFrame(

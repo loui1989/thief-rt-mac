@@ -41,6 +41,9 @@
 #include <drksound.h>
 
 #include <appagg.h>
+
+void DarkHudFrame(void);   // drksubtl.cpp
+void DarkKexUIOptionsReady(void);   // drkkexui.cpp
 #include <scrptapi.h>
 
 #include <drkamap.h>
@@ -132,6 +135,7 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
          if (state->in_game_mode)
          {  // center so mouse look around will work
             headmoveInit();
+            DarkKexUIOptionsReady();
             dark_start_gamemode(msg == kMsgResumeMode);
             if ( msg == kMsgEnterMode ) {
                state->is_first_game_frame = TRUE;
@@ -157,6 +161,9 @@ static eLoopMessageResult LGAPI _LoopFunc(void* data, eLoopMessage msg, tLoopMes
             UpdateWeaponAttack();
             PickLockPerFrameCallback(GetSimFrameTime());
          }
+         // (the subtitles, the reticle: drksubtl.cpp)
+         if (state->in_game_mode)
+            DarkHudFrame();
          if ( state->in_game_mode && state->is_first_game_frame ) {
             state->is_first_game_frame = FALSE;
             DarkAutomapFirstFrameInit();

@@ -64,6 +64,31 @@ bool HandleSDLEvent(const void *sdlEvent);
 void FrameSize(int drawableW, int drawableH, int &w, int &h);
 void SetFrameGeometry(int renderW, int renderH, int windowW, int windowH);
 
+// (kexui_hud.cpp) Text drawn as the menus draw theirs, for pictures over the
+// game (the subtitles): rml laid out across width pixels (the menus' sizes
+// times scale: 1 at 1080 lines), as straight RGBA, cut to what was drawn
+// (null: nothing). The pixels are kept until the next call.
+const uint8_t *RasterText(const char *rml, int width, float scale, int *outW, int *outH);
+// a $key of the menus' strings in the language chosen ("$SG106201": its text;
+// the token itself if there is none)
+const char *TranslateKey(const char *token);
+// a file of the Remastered's, as the menus find theirs (their folder, the
+// Remastered's own folder and its archives); kept until the next call
+const char *ReadMenuFile(const char *path, int *size);
+// the same, where it is on disk (null: not on disk)
+const char *MenuFilePath(const char *path);
+// the files in one of its folders ("subtitles"), each by its path for ReadMenuFile
+void ListMenuFiles(const char *dir, void (*each)(const char *path, void *context), void *context);
+void HudShutdown();
+
+// A game pad's button in the pages (KEX's names: face_down A, face_right B,
+// face_left X, face_up Y, leftshoulder, rightshoulder, lefttrigger,
+// righttrigger, start, back): the page's element with that kex-button
+// pressed if there is one shown, else the key KEX gives the pages for it
+// (rmlui.key_identifier.JOY_FACE_UP and so on). The D-pad and A and B are
+// the arrow keys, Return and Escape: Key.
+void PadButton(const char *kexName, bool down);
+
 // The game's side of the pages' data (kexui_thief.cpp): the campaign's
 // missions (in order, with their titles), for the new game page.
 void ThiefSetCampaign(int count, const int *missions, const char *const *titles);
@@ -107,10 +132,12 @@ void SetVideoDecoder(void *(*open)(const char *path, int looping),
 // given up); reset: its keys as they came; clear: none
 struct BindHooks
 {
-   const char *(*keys)(const char *command);
-   void (*start)(const char *command);
-   void (*reset)(const char *command);
-   void (*clear)(const char *command);
+   // (pad: a game pad's controls -- the page's filter="gamepad" -- not the
+   // keyboard's and mouse's)
+   const char *(*keys)(const char *command, bool pad);
+   void (*start)(const char *command, bool pad);
+   void (*reset)(const char *command, bool pad);
+   void (*clear)(const char *command, bool pad);
 };
 void SetBindHooks(const BindHooks &hooks);
 // (a test run: where an element with that text -- or #id -- is, 0..1 across and down)

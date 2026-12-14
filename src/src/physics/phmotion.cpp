@@ -57,6 +57,23 @@ cPlayerMotion::~cPlayerMotion()
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// The view bob's amount (the Remastered menus' "View Bob Amount": 0 none,
+// 1 the game's own): the head's step motions -- strides, crawling, carrying a
+// body, landing -- moved that much of the way from their resting pose.
+EXTERN float g_PlayerBobFactor;
+float g_PlayerBobFactor = 1.0f;
+
+static ePlayerMotion bob_rest(ePlayerMotion motion)
+{
+   switch (motion)
+   {
+      case kMoStrideLeft: case kMoStrideRight: case kMoJumpLand: return kMoNormal;
+      case kMoCrawlLeft: case kMoCrawlRight: return kMoCrouch;
+      case kMoWithBodyLeft: case kMoWithBodyRight: return kMoWithBody;
+      default: return kMoInvalid;
+   }
+}
+
 void cPlayerMotion::Activate(ePlayerMotion motion)
 {
    if (((m_activeMotion == kMoDisable) && (motion != kMoEnable)) || // disabled, no re-enabling
@@ -78,6 +95,24 @@ void cPlayerMotion::Activate(ePlayerMotion motion)
 
    for (int i=0; i<PlayerMotionTable[motion].numOffsets; i++)
       m_targOffset[PlayerMotionTable[motion].offset[i].submod] = PlayerMotionTable[motion].offset[i].vec;
+
+   // (the view bob scaled: a step's offsets from its resting pose's)
+   const ePlayerMotion rest = bob_rest(motion);
+   if (rest != kMoInvalid && g_PlayerBobFactor != 1.0f)
+   {
+      const float k = g_PlayerBobFactor < 0.0f ? 0.0f : g_PlayerBobFactor;
+      mxs_vector restOffset[PLAYER_SUB_MODELS];
+      for (int i=0; i<PLAYER_SUB_MODELS; i++)
+         mx_zero_vec(&restOffset[i]);
+      for (int i=0; i<PlayerMotionTable[rest].numOffsets; i++)
+         restOffset[PlayerMotionTable[rest].offset[i].submod] = PlayerMotionTable[rest].offset[i].vec;
+      for (int i=0; i<PLAYER_SUB_MODELS; i++)
+      {
+         mxs_vector d;
+         mx_sub_vec(&d, &m_targOffset[i], &restOffset[i]);
+         mx_scale_add_vec(&m_targOffset[i], &restOffset[i], &d, k);
+      }
+   }
 }
 
 ////////////////////////////////////////

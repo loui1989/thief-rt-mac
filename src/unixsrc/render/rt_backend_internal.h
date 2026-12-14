@@ -48,6 +48,9 @@ void DeactivateScene();
 void SetCanvas(const void *pixels, int width, int height, int rowBytes,
                int depth, const uint8_t *palette, bool scene,
                const Rect &viewport);
+// runtime.h's DarkRenderSetHudLayer, for the path tracer
+void SetHudLayer(int slot, const void *rgba, int pw, int ph, float x, float y, float w, float h,
+                 unsigned serial);
 // Draws the frame. drawable: the whole window in pixels.
 void Present(int drawableWidth, int drawableHeight, bool vsync);
 // A frame of the path tracer's is being built (no other may be presented).

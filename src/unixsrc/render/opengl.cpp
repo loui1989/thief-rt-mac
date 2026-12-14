@@ -2110,10 +2110,73 @@ float text(Batch &b, float x, float y, float s, const char *str, const float c[4
    return x;
 }
 
+// The pictures over the view in play (runtime.h's DarkRenderSetHudLayer)
+struct Hud {
+   Texture *tex = nullptr;
+   std::vector<uint8_t> px;
+   int pw = 0, ph = 0;
+   float x = 0, y = 0, w = 0, h = 0;
+   unsigned serial = ~0u;
+   bool dirty = false;
+   Uint64 touched = 0;
+};
+Hud g_hud[4];
+
+void draw_hud()
+{
+   if (!g_scene)
+      return;
+   int dw, dh;
+   window_drawable_size(dw, dh);
+   if (dw <= 0 || dh <= 0)
+      return;
+   const Uint64 now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+   bool any = false;
+   for (Hud &l : g_hud)
+      any = any || (l.touched && double(now - l.touched) / double(freq) <= 0.2 && !l.px.empty());
+   if (!any)
+      return;
+   glViewport(0, 0, dw, dh);
+   glDisable(GL_DEPTH_TEST);
+   glDepthMask(GL_FALSE);
+   glEnable(GL_BLEND);
+   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+   const bool wrap = g_samplerWrap[0], smooth = g_samplerSmooth[0];
+   g_samplerWrap[0] = false, g_samplerSmooth[0] = true;
+   const float white[4] = {1, 1, 1, 1};
+   for (Hud &l : g_hud) {
+      if (!l.touched || double(now - l.touched) / double(freq) > 0.2 || l.px.empty())
+         continue;
+      if (!l.tex) {
+         l.tex = new Texture;
+         glGenTextures(1, &l.tex->name);
+         l.tex->wrap = 0, l.tex->smooth = 1;
+         l.dirty = true;
+      }
+      if (l.dirty) {
+         l.dirty = false;
+         l.tex->width = l.pw, l.tex->height = l.ph;
+         glBindTexture(GL_TEXTURE_2D, l.tex->name);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, l.pw, l.ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, l.px.data());
+      }
+      Batch b;
+      b.quad(l.x, l.y, l.x + l.w, l.y + l.h, 0, 0, 1, 1, white);
+      bind_texture(0, l.tex);
+      draw_vertices(GL_TRIANGLES, b.v.data(), int(b.v.size()), false, dw, dh, false, 0, false, false);
+   }
+   g_samplerWrap[0] = wrap, g_samplerSmooth[0] = smooth;
+}
+
 void draw()
 {
    static Uint64 s_last = 0;
    static float s_ms = 16.0f;
+   draw_hud();
    const Uint64 now = SDL_GetPerformanceCounter();
    if (s_last)
       s_ms += (float(double(now - s_last) * 1000.0 / double(SDL_GetPerformanceFrequency())) - s_ms) * 0.1f;
@@ -3379,6 +3442,31 @@ void DarkRenderSetUIFrame(const void *rgba, int width, int height)
    g_uiFrame = rgba;
    g_uiFrameW = width;
    g_uiFrameH = height;
+}
+
+void DarkRenderSetHudLayer(int slot, const void *rgba, int pw, int ph, float x, float y, float w, float h,
+                           unsigned serial)
+{
+#ifdef DARK_RT
+   if (g_rt) {
+      darkrt::SetHudLayer(slot, rgba, pw, ph, x, y, w, h, serial);
+      return;
+   }
+#endif
+   if (slot < 0 || slot >= 4)
+      return;
+   glpanel::Hud &l = glpanel::g_hud[slot];
+   if (!rgba || pw <= 0 || ph <= 0) {
+      l.touched = 0;
+      return;
+   }
+   l.x = x, l.y = y, l.w = w, l.h = h;
+   l.touched = SDL_GetPerformanceCounter();
+   if (serial == l.serial && l.pw == pw && l.ph == ph)
+      return;
+   l.serial = serial, l.pw = pw, l.ph = ph;
+   l.px.assign(static_cast<const uint8_t *>(rgba), static_cast<const uint8_t *>(rgba) + size_t(pw) * ph * 4);
+   l.dirty = true;
 }
 
 void DarkRenderSetFocusHook(void (*hook)(bool focused))

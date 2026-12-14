@@ -19,6 +19,7 @@ extern "C" {
 #include <map>
 #include <memory>
 #include <set>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <vector>
 
@@ -198,6 +199,12 @@ public:
       fclose(f);
       return ok;
    }
+   // the names in it (lower case)
+   template <class F> void Each(F f) const
+   {
+      for (const auto &e : m_entries)
+         f(e.first);
+   }
    bool Has(const std::string &rel) const
    {
       std::string key = rel;
@@ -359,29 +366,45 @@ std::string carousel(const char *id, const char *label, std::initializer_list<st
 
 // Their options pages, without the settings the port has no use for (the
 // KEX engine's own sound, its anti-aliasing and the like -- the renderer's
-// are on the Thief RT page; voice languages, subtitles and a reticle it
-// hasn't got; game pads), and with the classic engine's own (fog, weather,
-// sky detail) and the port's (full screen or a window, the renderer)
+// are on the Thief RT page; a pad's motion sensor, the Switch's Joy-Cons),
+// and with the classic engine's own (fog, weather, sky detail) and the
+// port's (full screen or a window, the renderer)
 bool options_page(const std::string &rel, std::string &out)
 {
    if (rel == "menu/options_game.rml") {
       out = read_all(g_root + "/" + rel);
-      for (const char *id : {"snd_voice_language", "bob_factor", "reticule_enabled"})
-         cut_label(out, id);
       return true;
    }
    if (rel == "menu/options_controls.rml") {
       out = read_all(g_root + "/" + rel);
-      for (const char *id : {"mouse_sensitivity_y_scale", "joystick_sensitivity_x", "joystick_sensitivity_y",
-                             "joystick_smoothing", "joystick_invert_turn", "joystick_invert_look",
-                             "joystick_deadzone_left", "joystick_deadzone_right", "joystick_swapsticks", "g_vibration",
-                             "g_vibrationVolume", "joystick_gyro_enable", "joystick_gyro_turnstyle",
-                             "joystick_gyro_invertlook", "nx_joycon_gyro_mode"})
+      for (const char *id : {"mouse_sensitivity_y_scale", "joystick_smoothing", "joystick_gyro_enable",
+                             "joystick_gyro_turnstyle", "joystick_gyro_invertlook", "nx_joycon_gyro_mode"})
          cut_label(out, id);
       cut_element(out, "<options_header class=\"hide_nooumm\"", "options_header");
       cut_element(out, "<options_link class=\"hide_nooumm\"", "options_link");
-      cut_element(out, "<options_header class=\"pad_nomouse\"", "options_header");
-      cut_element(out, "<options_link onclick=\"kex.push_menu('options_padbinds.rml')\"", "options_link");
+      return true;
+   }
+   if (rel == "menu/options_padbinds.rml") {
+      // (and the engine's own pad controls, which its pad layout uses: lean
+      // with the left stick, the item and weapon wheel, stepping through
+      // weapons and items, walking or running)
+      out = read_all(g_root + "/" + rel);
+      const size_t end = out.find("</body>");
+      if (end != std::string::npos)
+         out.insert(end, R"PAD(        <shock2_bind filter="gamepad" label="Lean (hold, steer with the left stick)" command="+gamepad_lean" />
+        <shock2_bind filter="gamepad" label="Weapon and item wheel (hold)" command="+gamepad_radial" />
+        <shock2_bind filter="gamepad" label="Next weapon" command="gamepad_cycle_weapon 1" />
+        <shock2_bind filter="gamepad" label="Previous weapon" command="gamepad_cycle_weapon -1" />
+        <shock2_bind filter="gamepad" label="Next item" command="gamepad_cycle_item 1" />
+        <shock2_bind filter="gamepad" label="Previous item" command="gamepad_cycle_item -1" />
+        <shock2_bind filter="gamepad" label="Put away or draw the weapon" command="toggle_weapon" />
+        <shock2_bind filter="gamepad" label="Drop the item" command="gamepad_drop_item" />
+        <shock2_bind filter="gamepad" label="Walk or run" command="gamepad_speed_toggle" />
+        <shock2_bind filter="gamepad" label="Creep" command="gamepad_force_sneak" />
+        <shock2_bind filter="gamepad" label="Quick save" command="quick_save" />
+        <shock2_bind filter="gamepad" label="Quick load" command="quick_load" />
+        <shock2_bind filter="gamepad" label="Menu" command="sim_menu" />
+)PAD");
       return true;
    }
    if (rel == "menu/options_video.rml") {
@@ -408,8 +431,7 @@ bool options_page(const std::string &rel, std::string &out)
    }
    if (rel == "menu/options_audio.rml") {
       out = read_all(g_root + "/" + rel);
-      for (const char *id : {"snd_driver", "snd_speaker_mode", "snd_kex_hrtf", "rml_reverb", "snd_kex_reverbcrossfade",
-                             "enable_subtitles", "enable_nonverbal", "enable_sub_bark", "enable_sub_info", "cc_enable"})
+      for (const char *id : {"snd_driver", "snd_speaker_mode", "snd_kex_hrtf", "rml_reverb", "snd_kex_reverbcrossfade"})
          cut_label(out, id);
       return true;
    }
@@ -835,6 +857,43 @@ bool ReadData(const std::string &path, std::string &out)
 
 SoftwareRenderer &Renderer() { return g_renderer; }
 
+// the files in a folder of the Remastered's (the menus' folder, its own, its
+// archives), each once, by its path as ReadData takes it
+void ListMenuFiles(const char *dir, void (*each)(const char *path, void *context), void *context)
+{
+   if (!dir || !each)
+      return;
+   std::string d = Clean(dir);
+   while (!d.empty() && d.back() == '/')
+      d.pop_back();
+   std::string lower = d + "/";
+   std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+   StrSet seen;
+   auto take = [&](const std::string &name) {
+      std::string key = name;
+      std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+      if (seen.insert(key).second)
+         each((d + "/" + name).c_str(), context);
+   };
+   open_source();
+   for (const std::string &root : {g_root, g_source}) {
+      if (root.empty())
+         continue;
+      if (DIR *dh = opendir((root + "/" + d).c_str())) {
+         while (dirent *e = readdir(dh))
+            if (e->d_name[0] != '.')
+               take(e->d_name);
+         closedir(dh);
+      }
+   }
+   for (const auto &k : g_kpfs)
+      k->Each([&](const std::string &name) {
+         if (name.compare(0, lower.size(), lower) == 0 && name.find('/', lower.size()) == std::string::npos &&
+             name.size() > lower.size())
+            take(name.substr(lower.size()));
+      });
+}
+
 // (a test run: where something is on the page shown, as fractions of the
 // picture -- its text, or #its id -- testdriver.h's "clicktext")
 namespace {
@@ -1068,6 +1127,16 @@ bool Init(const char *rootPath, const char *languageName)
             end
             return nil
          end
+         -- (KEX's own keys for a game pad's buttons, which the pages listen
+         -- for: here keys no keyboard has, F13 on -- PadButton sends them)
+         if rmlui ~= nil and rmlui.key_identifier ~= nil and rmlui.key_identifier.F13 ~= nil then
+            local f = rmlui.key_identifier.F13
+            for i, n in ipairs({"JOY_FACE_UP", "JOY_FACE_LEFT", "JOY_LEFTSHOULDER", "JOY_RIGHTSHOULDER",
+                                "JOY_LEFTTRIGGER", "JOY_RIGHTTRIGGER", "JOY_START", "JOY_BACK",
+                                "JOY_FACE_DOWN", "JOY_FACE_RIGHT"}) do
+               rmlui.key_identifier[n] = f + i - 1
+            end
+         end
          for _, cls in ipairs({"Document", "ElementDocument"}) do
             if _G[cls] ~= nil then
                _G[cls].FindNextTabElement = Element.FindNextTabElement
@@ -1085,6 +1154,7 @@ void Shutdown()
    if (!g_ready)
       return;
    CloseAll();
+   HudShutdown();
    Rml::Shutdown();
    g_context = nullptr;
    g_ready = false;
@@ -1372,6 +1442,36 @@ bool Key(int sdlScancode, bool down, int modifiers)
    } else
       propagated = g_context->ProcessKeyUp(k, modifiers);
    return !propagated;
+}
+
+void PadButton(const char *kexName, bool down)
+{
+   if (!g_ready || !kexName)
+      return;
+   static const char *const kNames[] = {"face_up", "face_left", "leftshoulder", "rightshoulder", "lefttrigger",
+                                        "righttrigger", "start", "back", "face_down", "face_right"};
+   int index = -1;
+   for (int i = 0; i < int(sizeof(kNames) / sizeof(kNames[0])); ++i)
+      if (!strcmp(kNames[i], kexName))
+         index = i;
+   if (index < 0)
+      return;
+   const Rml::Input::KeyIdentifier k = Rml::Input::KeyIdentifier(Rml::Input::KI_F13 + index);
+   if (!down) {
+      g_context->ProcessKeyUp(k, 0);
+      return;
+   }
+   // (the page's button for it: the one with kex-button="face_up" and so on)
+   if (!g_pages.empty()) {
+      Rml::ElementList marked;
+      g_pages.back().doc->QuerySelectorAll(marked, std::string("[kex-button=\"") + kexName + "\"]");
+      for (Rml::Element *e : marked)
+         if (e->IsVisible(true)) {
+            e->Click();
+            return;
+         }
+   }
+   g_context->ProcessKeyDown(k, 0);
 }
 
 void Text(const char *utf8)
