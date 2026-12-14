@@ -27,6 +27,7 @@ void DarkHudFrame(void) {}
 
 #include <appsfx.h>
 #include <contentctx.h>
+#include <panltool.h>
 #include <movie_backend.h>
 
 #include <dirent.h>
@@ -702,6 +703,19 @@ void DarkHudFrame(void)
          s_rest = comma == std::string::npos ? "" : list.substr(comma + 1);
          s_say = s_rest.c_str();
          fprintf(stderr, "Subtitles: test line %s (handle %d)\n", one.c_str(), SFX_Play_Raw(SFX_STATIC, nullptr, one.c_str()));
+      }
+   }
+   // (and THIEF_TEST_MOVIE=b01: that cutscene, three seconds into play)
+   static const char* s_movie = getenv("THIEF_TEST_MOVIE");
+   static double s_movieAt = -1.0;
+   if (s_movie && *s_movie) {
+      const double t = now_seconds();
+      if (s_movieAt < 0)
+         s_movieAt = t + 3.0;
+      else if (t >= s_movieAt) {
+         const char* m = s_movie;
+         s_movie = nullptr;
+         fprintf(stderr, "Subtitles: test film %s (%d)\n", m, int(MoviePanel(m)));
       }
    }
    int dw = 0, dh = 0;

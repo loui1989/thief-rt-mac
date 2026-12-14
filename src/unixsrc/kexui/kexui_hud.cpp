@@ -8,6 +8,7 @@
 #include <RmlUi/Core.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -36,7 +37,6 @@ body {
 }
 sub_box {
    display: inline-block;
-   max-width: 76%;
    padding: 10dp 22dp 12dp 22dp;
    background-color: #000000a8;
    border-radius: 8dp;
@@ -75,7 +75,11 @@ const uint8_t *RasterText(const char *rml, int width, float scale, int *outW, in
    if (g_hud->GetDimensions() != Rml::Vector2i(width, height))
       g_hud->SetDimensions(Rml::Vector2i(width, height));
    g_hud->SetDensityIndependentPixelRatio(scale);
-   g_doc->SetInnerRML(rml);
+   // (a line no wider than three quarters of the picture: given in pixels --
+   // a percentage left the box as narrow as its longest word)
+   char box[96];
+   snprintf(box, sizeof(box), "<div style=\"display: block; width: %dpx; margin: 0 auto;\">", int(width * 0.76f));
+   g_doc->SetInnerRML(std::string(box) + rml + "</div>");
    g_hud->Update();
    g_hudRenderer.Begin(width, height);
    g_hud->Render();
