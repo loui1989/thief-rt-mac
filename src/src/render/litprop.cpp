@@ -547,9 +547,11 @@ EXTERN BOOL FindVhotLocation(mxs_vector *loc, ObjID obj, int vhot)
       {
          mds_model *model = (mds_model *) objmodelGetModel(idx);
 
-         mds_vhot *vh = md_vhot_list(model);
+         // (a model not loaded -- yet, or ever: its light at the object's own
+         // place, not a crash; The Tarnished Mirror's missions met it)
+         mds_vhot *vh = model ? md_vhot_list(model) : NULL;
 
-         int i = model->vhots;
+         int i = model ? model->vhots : 0;
          while (i--) {
             if (vh->id == vhot) {
                *loc = vh->v;
@@ -559,7 +561,7 @@ EXTERN BOOL FindVhotLocation(mxs_vector *loc, ObjID obj, int vhot)
             vh++;
          }
          if (i<0) {
-            loud_light_mprint(("Never found VHOT %d for %d (has %d)\n",vhot,obj,model->vhots));
+            loud_light_mprint(("Never found VHOT %d for %d (has %d)\n",vhot,obj,model ? model->vhots : 0));
          }
       }
       else
