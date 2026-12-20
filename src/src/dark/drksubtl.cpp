@@ -572,17 +572,40 @@ void movie_begin(const char* path)
             break;
          }
       if (text.empty() && kexui::Ready()) {
+         // the Remastered's: movies/<film>.srt, a campaign's in a folder of
+         // its own (The Tarnished Mirror's movies/thief-ttm/) -- that first,
+         // for a film of a fan mission's (whose names, b21 and intro, the
+         // main game's may have too)
+         std::vector<std::string> folders;
+         kexui::ListMenuFiles(
+            "movies",
+            [](const char* path, void* list) {
+               const std::string p = path;
+               const std::string leaf = p.substr(p.find_last_of('/') + 1);
+               if (leaf.find('.') == std::string::npos)
+                  static_cast<std::vector<std::string>*>(list)->push_back(p);
+            },
+            &folders);
+         const char* fmName = DarkContentFMName();
+         const bool fm = (fmName && *fmName) || lower(dir).find("fms/") != std::string::npos;
+         if (!fm)
+            folders.clear();
+         folders.push_back("movies");
          int size = 0;
-         for (const std::string& n : {name, lower(name)})
-            if (const char* data = kexui::ReadMenuFile(("movies/" + n).c_str(), &size)) {
-               text.assign(data, size_t(size));
+         for (const std::string& folder : folders) {
+            for (const std::string& n : {name, lower(name)})
+               if (const char* data = kexui::ReadMenuFile((folder + "/" + n).c_str(), &size)) {
+                  text.assign(data, size_t(size));
+                  break;
+               }
+            if (!text.empty())
                break;
-            }
+         }
       }
    }
    if (!text.empty())
       parse_srt(text);
-   fprintf(stderr, "Subtitles: film %s, %zu lines\n", base.c_str(), g_cues.size());
+   fprintf(stderr, "Subtitles: film %s (in %s), %zu lines\n", base.c_str(), dir.c_str(), g_cues.size());
    if (getenv("THIEF_TEST_MOVIE")) {
       fprintf(stderr, "Subtitles: film text starts: %.200s\n", text.c_str());
       for (size_t i = 0; i < g_cues.size() && i < 4; ++i)
