@@ -4227,7 +4227,7 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
    return 1;
 }
 
-void RenderBackendModelDraw(int first, int count, float uScale, float vScale)
+void RenderBackendModelDraw(int first, int count, float uvScaleU, float uvScaleV)
 {
    using namespace modelbuf;
    if (!g_in || count <= 0)
@@ -4257,10 +4257,12 @@ void RenderBackendModelDraw(int first, int count, float uScale, float vScale)
       g_lastAlpha = g_alphaTest;
       glUniform1f(g_alphaTestUniform, g_alphaTest ? 1.0f : 0.0f);
    }
-   if (uScale != g_lastScale[0] || vScale != g_lastScale[1]) {
-      g_lastScale[0] = uScale;
-      g_lastScale[1] = vScale;
-      glUniform2f(uScale, uScale, vScale);
+   // (the uniform, uScale, had this function's own uScale in its place: the
+   // scale went nowhere, and models kept the last wall's)
+   if (uvScaleU != g_lastScale[0] || uvScaleV != g_lastScale[1]) {
+      g_lastScale[0] = uvScaleU;
+      g_lastScale[1] = uvScaleV;
+      glUniform2f(uScale, uvScaleU, uvScaleV);
    }
    glDrawArrays(GL_TRIANGLES, first, count);
    ++perf::g_draws;

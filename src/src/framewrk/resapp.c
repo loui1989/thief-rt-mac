@@ -146,18 +146,15 @@ static void variant_path_string(char *buf, int size)
 void LGAPI ResSysSetVoiceLanguage(const char *voice)
 {
    char buf[256];
-   IResMan *pResMan;
    config_set_string("voice_language", voice && voice[0] ? voice : "");
    if (!gVariantPath)
       return;
    variant_path_string(buf, sizeof(buf));
    ISearchPath_Clear(gVariantPath);
    ISearchPath_AddPath(gVariantPath, buf);
-   pResMan = AppGetObj(IResMan);
-   if (pResMan) {
-      IResMan_GlobalRefresh(pResMan);
-      SafeRelease(pResMan);
-   }
+   // (no IResMan_GlobalRefresh: it makes every resource held locked -- the
+   // models and textures loaded -- read as missing from then on; the next
+   // line spoken is looked for by this path anyway)
 }
 
 static STDMETHODIMP InitFunc(IUnknown* goof)

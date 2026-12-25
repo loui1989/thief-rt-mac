@@ -509,6 +509,11 @@ void render_wedge(uchar color, uchar *clut)
    int i,j;
    r3s_phandle vp[4];
    mxs_vector scaled_pts[6];
+   // (plain points, whatever the model's own are: with the coloured lights'
+   // two floats more each, the last ones went past r3_pts, over whatever
+   // was after it, and the wedge's corners were read from the wrong places)
+   const int stride_was = r3d_glob.cur_stride;
+   r3d_glob.cur_stride = sizeof(r3s_point);
 
    r3_set_clipmode(R3_CLIP);
    r3_start_block();
@@ -530,6 +535,31 @@ void render_wedge(uchar color, uchar *clut)
       r3_draw_poly(polys[j][3] == NO_PT ? 3 : 4, vp);
    }
    r3_end_block();
+   r3d_glob.cur_stride = stride_was;
+}
+
+// An object's model that isn't there: said once a model in the log; the
+// wedge in its place is the editor's (or DARK_SHOW_MISSING_MODELS=1)
+static BOOL missing_model_wedge(ObjID obj, int idx)
+{
+   static uchar said[4096];
+   static int show = -1;
+   if (show < 0)
+   {
+      const char *e = getenv("DARK_SHOW_MISSING_MODELS");
+      show = e && e[0] == '1';
+   }
+   if (idx >= 0 && idx < (int)sizeof(said) && !said[idx])
+   {
+      const char *name = objmodelGetName(idx);
+      said[idx] = 1;
+      fprintf(stderr, "Models: object %d's model %d (%s) has no data: not drawn\n", (int)obj, idx, name ? name : "?");
+   }
+#ifdef EDITOR
+   return TRUE;
+#else
+   return show;
+#endif
 }
 #else
 #define render_wedge(color,clut)
@@ -1471,8 +1501,10 @@ static BOOL render_md(int idx, ObjID obj, int fragment, int color, uchar *clut)
 
       if (clut) end_md_clut();
 
-   } else if (color!=-1)
-      render_wedge((uchar)color,clut);
+   } else if (color!=-1) {
+      if (missing_model_wedge(obj, idx))
+         render_wedge((uchar)color,clut);
+   }
    else
       rv=FALSE;
 
@@ -2105,8 +2137,10 @@ static BOOL render_mesh(int idx, ObjID obj, int fragment,
 #endif
         end_mm_stride();
 
-    } else if (color!=-1)
-        render_wedge((uchar)color,clut);
+    } else if (color!=-1) {
+        if (missing_model_wedge(obj, idx))
+           render_wedge((uchar)color,clut);
+    }
     else
         rv=FALSE;
 
