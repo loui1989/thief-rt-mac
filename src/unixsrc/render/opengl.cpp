@@ -410,6 +410,11 @@ const char kSceneVertexShader[] =
    "out vec2 uv0;\n"
    "out vec2 uv1;\n"
    "void main(){\n"
+   // (its corners placed already, by the CPU: clip coordinates)
+   " if(modelMode>1.5){\n"
+   "  gl_Position=position;linearColor=color*position.w;linearFog=position.w;linearWeight=position.w;\n"
+   "  uv0=texcoord0*uvScale0;uv1=vec2(0.0);gl_PointSize=1.0;worldPos=vec4(0.0);return;\n"
+   " }\n"
    " if(modelMode>0.5){\n"
    "  vec3 c=texelFetch(mdData,mdBase.x+int(position.x+0.5)).xyz;\n"
    "  float nd=texelFetch(mdData,mdBase.z+int(position.z+0.5)).x;\n"
@@ -4106,7 +4111,10 @@ void RenderBackendWorldEnd(void)
 // view has them, its lights' values and its faces' tests (a few kilobytes),
 // and the GPU projects and colours them as lgd3d did each polygon.
 namespace modelbuf {
-struct Model { GLuint vao = 0, vbo = 0; int count = 0; SDL_GLContext ctx = nullptr; };
+struct Model { GLuint vao = 0, vbo = 0; int count = 0; SDL_GLContext ctx = nullptr; std::vector<float> corners; };
+struct Cur { const Model *m = nullptr; const float *points = nullptr, *lights = nullptr, *norms = nullptr, *prj = nullptr;
+             int npoints = 0, nlights = 0, nnorms = 0, lighting = 0; float alpha = 1.0f; } g_cur;
+std::vector<sRenderBackendVertex> g_out; int g_outCount = 0;
 // a frame's models' points, lights and normals, one after another (texels:
 // 4 floats each), in a buffer written through and started again when full
 constexpr int kTexels = 1 << 20;   // (16 MB)
@@ -4154,6 +4162,7 @@ void *RenderBackendModelCreate(const float *corners, int count)
    auto *m = new modelbuf::Model;
    m->ctx = g_context;
    m->count = count;
+   m->corners.assign(corners, corners + size_t(count) * 7);
    glGenVertexArrays(1, &m->vao);
    glGenBuffers(1, &m->vbo);
    glBindVertexArray(m->vao);
@@ -4196,6 +4205,9 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
    batch::flush();
    if (!make())
       return 0;
+   const bool cpu = g_MdUpload == 5;
+   if (cpu)
+      g_cur = {m, points, lights, norms, prj, npoints, nlights, nnorms, lighting, alpha};
    // its data, after the last model's (the buffer started again when full)
    const int texels = npoints + std::max(nlights, 1) + std::max(nnorms, 1);
    if (texels > kTexels)
@@ -4209,7 +4221,8 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
    o += std::max(nlights, 1) * 4;
    for (int i = 0; i < nnorms; ++i)
       o[i * 4] = norms[i];
-   if (g_MdUpload == 4) {
+   if (cpu) {
+   } else if (g_MdUpload == 4) {
       if (g_poolB.empty()) {
          g_poolB.resize(2048); g_poolT.resize(2048);
          glGenBuffers(2048, g_poolB.data()); glGenTextures(2048, g_poolT.data());
@@ -4251,7 +4264,7 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
    if (texels > s_most) { s_most = texels; GLint mx = 0; glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &mx); fprintf(stderr, "MDUP most texels %d (points %d) max tbo %d\n", texels, npoints, mx); }
    glBindBuffer(GL_TEXTURE_BUFFER, 0);
    glUseProgram(g_sceneProgram);
-   glUniform1f(uMode, 1.0f);
+   glUniform1f(uMode, cpu ? 2.0f : 1.0f);
    glUniform3i(uBase, g_at, g_at + npoints, g_at + npoints + std::max(nlights, 1));
    g_at += texels;
    glUniform4f(uPrj, prj[0], prj[1], prj[2], prj[3]);
@@ -4271,7 +4284,7 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
       g_lastBlend = g_lastAlpha = -1;
       g_lastScale[0] = g_lastScale[1] = -1.0f;
    }
-   glBindVertexArray(m->vao);
+   glBindVertexArray(cpu ? g_sceneVertexArray : m->vao);
    apply_depth_state();
    glEnable(GL_DEPTH_CLAMP);
    g_in = true;
@@ -4283,6 +4296,59 @@ void RenderBackendModelDraw(int first, int count, float uvScaleU, float uvScaleV
    using namespace modelbuf;
    if (!g_in || count <= 0)
       return;
+   if (g_MdUpload == 5) {
+      const Cur &c = g_cur;
+      const float sw = 2.0f / float(g_width), sh = 2.0f / float(g_height);
+      const float A = sw * c.prj[0], B = sw * c.prj[1] - 1.0f, C = -sh * c.prj[2], D = 1.0f - sh * c.prj[3];
+      const float Z = 2.0f * c.prj[4] - 1.0f, W = -2.0f * c.prj[5];
+      g_out.resize(size_t(count));
+      sRenderBackendVertex *o = g_out.data();
+      const float *q = c.m->corners.data() + size_t(first) * 7;
+      static int s_told = 0;
+      for (int i = 0; i + 2 < count; i += 3, q += 21) {
+         const int n = int(q[2]);
+         if (n >= c.nnorms) { if (s_told++ < 40) fprintf(stderr, "MD5 norm %d of %d\n", n, c.nnorms); continue; }
+         if (c.norms[n] + q[3] <= 0.0f)
+            continue;
+         const int solid = int(q[6]);
+         float base[3] = {255.0f, 255.0f, 255.0f};
+         if (solid >= 0) {
+            base[0] = float((solid >> 16) & 255);
+            base[1] = float((solid >> 8) & 255);
+            base[2] = float(solid & 255);
+         }
+         for (int k = 0; k < 3; ++k, ++o) {
+            const float *v = q + k * 7;
+            const int pi = int(v[0]), li = int(v[1]);
+            if (pi >= c.npoints || li > c.nlights) { if (s_told++ < 40) fprintf(stderr, "MD5 point %d of %d light %d of %d\n", pi, c.npoints, li, c.nlights); }
+            const float *p = c.points + size_t(pi) * 4;
+            o->x = A * p[0] + B * p[2];
+            o->y = C * p[1] + D * p[2];
+            o->z = Z * p[2] + W;
+            o->rhw = p[2];
+            float l[3] = {base[0], base[1], base[2]};
+            if (c.lighting && li > 0) {
+               const float *lv = c.lights + size_t(li - 1) * 4;
+               for (int e = 0; e < 3; ++e) {
+                  const float x = base[e] * (c.lighting > 1 ? lv[e] : std::min(lv[0], 1.0f));
+                  l[e] = float(int(std::clamp(x, 0.0f, 255.0f)));
+               }
+            }
+            o->r = l[0] * (1.0f / 255.0f);
+            o->g = l[1] * (1.0f / 255.0f);
+            o->b = l[2] * (1.0f / 255.0f);
+            o->a = c.alpha;
+            o->fog = 1.0f;
+            o->u0 = v[4];
+            o->v0 = v[5];
+            o->u1 = o->v1 = 0.0f;
+            o->wx = o->wy = o->wz = o->wvalid = 0.0f;
+         }
+      }
+      g_outCount = int(o - g_out.data());
+      if (g_outCount == 0)
+         return;
+   }
    // (the texture bound already, on unit 0: lgd3d_world_texture's setup)
    Texture *t = static_cast<Texture *>(g_textures[0]);
    if (t) {
@@ -4315,7 +4381,12 @@ void RenderBackendModelDraw(int first, int count, float uvScaleU, float uvScaleV
       g_lastScale[1] = uvScaleV;
       glUniform2f(uScale, uvScaleU, uvScaleV);
    }
-   glDrawArrays(GL_TRIANGLES, first, count);
+   if (g_MdUpload == 5) {
+      glBindBuffer(GL_ARRAY_BUFFER, g_sceneBuffer);
+      glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(g_outCount) * GLsizeiptr(sizeof(sRenderBackendVertex)), g_out.data(), GL_STREAM_DRAW);
+      glDrawArrays(GL_TRIANGLES, 0, g_outCount);
+   } else
+      glDrawArrays(GL_TRIANGLES, first, count);
    ++perf::g_draws;
 }
 
