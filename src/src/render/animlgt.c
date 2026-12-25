@@ -63,6 +63,9 @@
 #include <animlgts.h>
 #include <rand.h>
 
+#include <math.h>
+#include <render_rt.h>
+
 #include <dbmem.h>
 
 EXTERN int num_light;
@@ -85,6 +88,11 @@ sAnimLightToCell g_aAnimLightToCell[MAX_ANIM_LIGHT_TO_CELLS];
 // (Actually, it changes +/- half this amount.)
 #define RAND_VARIATION .6f
 
+// The brightness each light is shown at (eased, below), and that its cells
+// were last flagged with; -1: none yet
+int g_AnimLightSmooth = 1;   // (opengl.cpp's settings: "Light flicker")
+static float g_shown[MAX_ANIM_LIGHTS], g_flagged[MAX_ANIM_LIGHTS];
+
 /* ----- /-/-/-/-/-/-/-/-/ <<< (((((( /\ )))))) >>> \-\-\-\-\-\-\-\-\ ----- *\
 
    This ain't much since our allocation is all static.
@@ -92,8 +100,11 @@ sAnimLightToCell g_aAnimLightToCell[MAX_ANIM_LIGHT_TO_CELLS];
 \* ----- \-\-\-\-\-\-\-\-\ <<< (((((( \/ )))))) >>> /-/-/-/-/-/-/-/-/ ----- */
 void AnimLightClear(void)
 {
+   int i;
    g_iCurAnimLightToCell = 0;
    num_lit = 0;
+   for (i = 0; i < MAX_ANIM_LIGHTS; ++i)
+      g_shown[i] = g_flagged[i] = -1.0f;
 }
 
 
@@ -137,6 +148,8 @@ void AnimLightFlagCells(sAnimLight *light, ObjID obj )
 
    if (index == -1)
       return;
+   if (index >= 0 && index < MAX_ANIM_LIGHTS)
+      g_shown[index] = g_flagged[index] = intensity;
 
 #ifndef SHIP
    if (light->max_brightness == 0)
@@ -204,6 +217,43 @@ void AnimLightFlagCells(sAnimLight *light, ObjID obj )
    watch_light_mprint(obj,("\n"));
 
    light->refresh = FALSE;
+}
+
+
+// A flame's light -- one that wavers at random, or flickers without going
+// near dark -- eased from each brightness to the next rather than jumping to
+// it: The Black Parade's torches go up or down by up to a quarter of their
+// light eight times a second, the walls round them strobing with it. The path
+// tracer eases them itself (smooth_flicker), the same way. A lamp that goes
+// off and on, or a light a script switches, as the mission has it.
+void AnimLightShow(sAnimLight *light, ObjID obj, long time_change)
+{
+   const int index = light->light_data_index;
+   const BOOL flame = light->mode == ANIM_LIGHT_MODE_RAND_COHERENT ||
+      ((light->mode == ANIM_LIGHT_MODE_RANDOM || light->mode == ANIM_LIGHT_MODE_FLICKER) &&
+       light->min_brightness >= light->max_brightness * 0.25f);
+
+   if (!g_AnimLightSmooth || RenderRTActive() || !flame || light->inactive || index < 0 ||
+       index >= MAX_ANIM_LIGHTS || g_shown[index] < 0.0f) {
+      if (light->refresh)
+         AnimLightFlagCells(light, obj);
+      return;
+   }
+   light->refresh = FALSE;
+   if (time_change <= 0)
+      return;
+   {
+      const float target = light->brightness;
+      const float shown = g_shown[index] +
+         (target - g_shown[index]) * (1.0f - (float)exp(-(double)time_change / 300.0));
+      g_shown[index] = shown;
+      // (its cells' light maps made again only for a step one could see)
+      if (fabs(shown - g_flagged[index]) >= light->max_brightness * 0.015f) {
+         light->brightness = shown;
+         AnimLightFlagCells(light, obj);
+         light->brightness = target;
+      }
+   }
 }
 
 

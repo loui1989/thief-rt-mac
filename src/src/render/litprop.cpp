@@ -1057,8 +1057,7 @@ void ObjAnimLightFrameUpdate(long time_change)
          }
          watch_light_mprint(obj,("AnimUpdate %d ref %d\n",obj,anim_light->animation.refresh));
       }
-      if (anim_light->animation.refresh)
-         AnimLightFlagCells(&anim_light->animation,obj);   //zb
+      AnimLightShow(&anim_light->animation, obj, time_change);
 
       // would be nice to not set unless we changed something
       ObjAnimLightSet(obj, anim_light);

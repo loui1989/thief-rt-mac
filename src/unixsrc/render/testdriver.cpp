@@ -34,7 +34,7 @@ extern char **environ;
 
 // (rendloop.c, portglw.c)
 extern "C" {
-extern int g_test_view, g_test_view_cell, g_glw_off;
+extern int g_test_view, g_test_view_cell, g_glw_off, g_MdGlOff;
 extern float g_test_view_at[3], g_test_view_face[2];
 }
 
@@ -295,6 +295,8 @@ void Tick(SDL_Window *w)
                               &g_test_view_face[1]) == 3 ? 2 : 0;
       } else if (verb == "buffers")
          g_glw_off = arg == "0";
+      else if (verb == "models")
+         g_MdGlOff = arg == "0";
       else if (verb == "shot")
          shot(w, arg.empty() ? "shot" : arg);
       else if (verb == "log")

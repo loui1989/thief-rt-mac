@@ -157,6 +157,9 @@ GLuint g_sceneFbo = 0, g_sceneColorRb = 0, g_sceneDepthRb = 0;
 int g_sceneW = 0, g_sceneH = 0;
 bool g_sceneFboOn = false;
 float g_sceneSX = 1.0f, g_sceneSY = 1.0f;
+} // namespace
+extern "C" int g_AnimLightSmooth;   // (animlgt.c)
+namespace {
 void load_gl_settings()
 {
    const char *home = getenv("HOME");
@@ -185,6 +188,8 @@ void load_gl_settings()
             g_dynShadowSizeSetting = std::clamp(int(value), 128, 2048);
          else if (!strcmp(key, "bump_maps"))
             g_dynBumpSetting = value != 0.0f;
+         else if (!strcmp(key, "smooth_flicker"))
+            g_AnimLightSmooth = value != 0.0f ? 1 : 0;
          else if (!strcmp(key, "vsync"))
             g_vsyncSetting = std::clamp(int(value), 0, 2);
          else if (!strcmp(key, "render_scale"))
@@ -200,6 +205,8 @@ void load_gl_settings()
    // (testing: the render scale and upscaler for this run only)
    if (const char *env = getenv("DARK_GL_RENDER_SCALE"))
       g_renderScale = std::clamp(float(atof(env)), 0.25f, 1.0f);
+   if (const char *env = getenv("DARK_GL_DYNAMIC_LIGHTS"))
+      g_dynMaxSetting = std::clamp(atoi(env), 0, 32), g_dynShadowsSetting = g_dynMaxSetting > 0;
    if (const char *env = getenv("DARK_GL_UPSCALER"))
       g_metalfx = atoi(env) != 0;
    if (const char *env = getenv("THIEF_GL_MIN_LIGHT"))
@@ -412,8 +419,9 @@ const char kSceneVertexShader[] =
    "  gl_Position=vec4(sw*(mdPrj.x*c.x+mdPrj.y*c.z)-c.z,c.z-sh*(mdPrj.z*c.y+mdPrj.w*c.z),"
         "(2.0*mdDepth.x-1.0)*c.z-2.0*mdDepth.y,c.z);\n"
    // (as lgd3d: a texture's light 255 * l, a solid polygon's colour * l, to
-   // 8 bits; unlit, the colour as it is)
-   "  vec3 base=vec3(255.0);if(fog>=0.0){float pc=floor(fog+0.5);"
+   // 8 bits; unlit, the colour as it is. The colour whole as sent: with 0.5
+   // added white, 2^24 - 1, became 2^24, red -- the core of a torch's flame)
+   "  vec3 base=vec3(255.0);if(fog>=0.0){float pc=fog;"
         "base=vec3(floor(pc/65536.0),mod(floor(pc/256.0),256.0),mod(pc,256.0));}\n"
    "  vec3 l=base;int li=int(position.y+0.5);\n"
    "  if(mdDepth.z>0.5&&li>0){vec3 lv=texelFetch(mdData,mdBase.y+li-1).rgb;if(mdDepth.z<1.5)lv=vec3(min(lv.r,1.0));"
@@ -1890,7 +1898,7 @@ bool draw_vertices(GLenum primitive, const sRenderBackendVertex *vertices, int c
 namespace glpanel {
 bool g_open = false;
 int g_row = 0;
-enum { kShadow, kMinLight, kDynLights, kDynShadows, kDynBump, kScale, kUpscaler, kVsync, kFps, kRows };
+enum { kShadow, kMinLight, kDynLights, kDynShadows, kDynBump, kFlicker, kScale, kUpscaler, kVsync, kFps, kRows };
 Texture *g_font = nullptr, *g_white = nullptr;
 
 std::string settings_path()
@@ -1908,9 +1916,10 @@ std::string settings_path()
 void save()
 {
    if (FILE *w = fopen(settings_path().c_str(), "w")) {
-      fprintf(w, "min_light %.2f\nshadow_alert %d\nfps %d\ndynamic_lights %d\nlight_shadows %d\nshadow_size %d\nbump_maps %d\nvsync %d\nrender_scale %.2f\nupscaler %d\n",
+      fprintf(w, "min_light %.2f\nshadow_alert %d\nfps %d\ndynamic_lights %d\nlight_shadows %d\nshadow_size %d\nbump_maps %d\nvsync %d\nrender_scale %.2f\nupscaler %d\nsmooth_flicker %d\n",
               g_minLight, g_PlayerShadowAlert, g_glFps ? 1 : 0, g_dynMaxSetting, g_dynShadowsSetting ? 1 : 0,
-              g_dynShadowSizeSetting, g_dynBumpSetting ? 1 : 0, g_vsyncSetting, g_renderScale, g_metalfx ? 1 : 0);
+              g_dynShadowSizeSetting, g_dynBumpSetting ? 1 : 0, g_vsyncSetting, g_renderScale, g_metalfx ? 1 : 0,
+              g_AnimLightSmooth);
       fclose(w);
    }
 }
@@ -1923,6 +1932,7 @@ const char *label(int row)
    case kDynLights: return "Real-time lights";
    case kDynShadows: return "Shadows from objects";
    case kDynBump: return "Bump maps";
+   case kFlicker: return "Light flicker";
    case kScale: return "Resolution";
    case kUpscaler: return "  Scaled up by";
    case kVsync: return "V-sync";
@@ -1946,6 +1956,7 @@ std::string value(int row)
       return b;
    case kDynShadows: return g_dynShadowsSetting ? "On" : "Off";
    case kDynBump: return g_dynBumpSetting ? "On (real-time lights)" : "Off";
+   case kFlicker: return g_AnimLightSmooth ? "Smoothed" : "As the game";
    case kVsync: return g_vsyncSetting == 2 ? "Adaptive" : g_vsyncSetting ? "On" : "Off (unlocked, may tear)";
    case kUpscaler:
 #ifdef DARK_GL_METALFX
@@ -1981,6 +1992,7 @@ void change(int row, int dir)
    }
    case kDynShadows: g_dynShadowsSetting = !g_dynShadowsSetting; break;
    case kDynBump: g_dynBumpSetting = !g_dynBumpSetting; break;
+   case kFlicker: g_AnimLightSmooth = !g_AnimLightSmooth; break;
    case kUpscaler:
 #ifdef DARK_GL_METALFX
       g_metalfx = !g_metalfx && GlMetalFXAvailable();

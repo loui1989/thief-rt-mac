@@ -38,6 +38,8 @@ EXTERN void AnimLightCleanup(void);
 // surfaces it reaches to be rebuilt.
 //zb EXTERN void AnimLightFlagCells(sAnimLight *light);ObjID obj
 EXTERN void AnimLightFlagCells(sAnimLight *light, ObjID obj);//zb
+// each frame: flags them if it changed, a flame's light eased
+EXTERN void AnimLightShow(sAnimLight *light, ObjID obj, long time_change);
 
 // After we shine an animated light in the world we use this to set
 // the list of cells it reached.

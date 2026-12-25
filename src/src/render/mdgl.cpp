@@ -51,6 +51,8 @@ extern int r3d_rt_noclip;
 extern "C" int g_MdGlAllowed = 0;
 extern "C" const void *g_MdGlOriginal = nullptr;
 extern "C" float g_MdGlScale[3] = {1.0f, 1.0f, 1.0f};
+// (a test script's, testdriver.cpp: "models:0")
+extern "C" int g_MdGlOff = 0;
 
 namespace
 {
@@ -241,7 +243,7 @@ int draw(mds_model *m, mds_parm parms[])
 #define WHY(n) do { ++g_why[n]; return 0; } while (0)
 int draw_inner(mds_model *m, mds_parm parms[])
 {
-   if (!g_MdGlAllowed || !wanted() || !g_lgd3d) {
+   if (!g_MdGlAllowed || g_MdGlOff || !wanted() || !g_lgd3d) {
       static int s_told = 0;
       if (g_MdGlAllowed == 0 && s_told < 12 && getenv("DARK_GL_MODEL_LOG")) {
          ++s_told;
