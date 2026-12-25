@@ -3849,6 +3849,7 @@ void RenderBackendSetWorldShadowMesh(const float *xyz, int triangles, const int 
 // Tarnished Mirror's harbour. Here they are in a vertex buffer once a
 // mission, their light maps in atlas pages, and a frame draws the cells in
 // view with a few draws a texture, the depth test sorting them out.
+extern "C" int g_MdUpload = 0;
 // What is nearer than the depth's near end (a foot) drawn all the same, at
 // that end, as lgd3d's own polygons are (setz's clamp): clipped there, a wall
 // within a foot of the eye was a hole to what is behind it, a straight-edged
@@ -4109,6 +4110,7 @@ struct Model { GLuint vao = 0, vbo = 0; int count = 0; SDL_GLContext ctx = nullp
 // a frame's models' points, lights and normals, one after another (texels:
 // 4 floats each), in a buffer written through and started again when full
 constexpr int kTexels = 1 << 20;   // (16 MB)
+std::vector<GLuint> g_poolB, g_poolT; std::vector<char> g_poolSet; int g_poolAt = 0;
 GLuint g_tbo = 0, g_tex = 0;
 int g_at = kTexels;
 SDL_GLContext g_madeFor = nullptr;
@@ -4207,20 +4209,46 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
    o += std::max(nlights, 1) * 4;
    for (int i = 0; i < nnorms; ++i)
       o[i * 4] = norms[i];
+   if (g_MdUpload == 4) {
+      if (g_poolB.empty()) {
+         g_poolB.resize(2048); g_poolT.resize(2048);
+         glGenBuffers(2048, g_poolB.data()); glGenTextures(2048, g_poolT.data());
+         g_poolSet.assign(2048, 0);
+      }
+      g_poolAt = (g_poolAt + 1) % 2048;
+      glBindBuffer(GL_TEXTURE_BUFFER, g_poolB[g_poolAt]);
+      glBufferData(GL_TEXTURE_BUFFER, GLsizeiptr(texels) * 16, g_pack.data(), GL_STREAM_DRAW);
+      glActiveTexture(GL_TEXTURE8);
+      glBindTexture(GL_TEXTURE_BUFFER, g_poolT[g_poolAt]);
+      glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, g_poolB[g_poolAt]);
+      glActiveTexture(GL_TEXTURE0);
+      g_at = 0;
+   } else {
    glBindBuffer(GL_TEXTURE_BUFFER, g_tbo);
+   glActiveTexture(GL_TEXTURE8);
+   glBindTexture(GL_TEXTURE_BUFFER, g_tex);
+   glActiveTexture(GL_TEXTURE0);
    if (g_at + texels > kTexels) {
-      // (a new store: the old one the GPU's until it is done with it)
       glBufferData(GL_TEXTURE_BUFFER, GLsizeiptr(kTexels) * 16, nullptr, GL_STREAM_DRAW);
+      if (g_MdUpload == 3) {
+         glActiveTexture(GL_TEXTURE8);
+         glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, g_tbo);
+         glActiveTexture(GL_TEXTURE0);
+      }
       g_at = 0;
    }
-   // (written where nothing drawn yet reads: unsynchronised -- a plain
-   // write waited for the GPU each model, 7 ms of a frame)
-   if (void *dst = glMapBufferRange(GL_TEXTURE_BUFFER, GLintptr(g_at) * 16, GLsizeiptr(texels) * 16,
-                                    GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT)) {
+   const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT |
+                            (g_MdUpload == 0 ? GL_MAP_INVALIDATE_RANGE_BIT : 0);
+   void *dst = g_MdUpload == 2 ? nullptr
+             : glMapBufferRange(GL_TEXTURE_BUFFER, GLintptr(g_at) * 16, GLsizeiptr(texels) * 16, flags);
+   if (dst) {
       memcpy(dst, g_pack.data(), size_t(texels) * 16);
-      glUnmapBuffer(GL_TEXTURE_BUFFER);
+      if (!glUnmapBuffer(GL_TEXTURE_BUFFER)) fprintf(stderr, "UNMAP false\n");
    } else
       glBufferSubData(GL_TEXTURE_BUFFER, GLintptr(g_at) * 16, GLsizeiptr(texels) * 16, g_pack.data());
+   }
+   static int s_most = 0;
+   if (texels > s_most) { s_most = texels; GLint mx = 0; glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &mx); fprintf(stderr, "MDUP most texels %d (points %d) max tbo %d\n", texels, npoints, mx); }
    glBindBuffer(GL_TEXTURE_BUFFER, 0);
    glUseProgram(g_sceneProgram);
    glUniform1f(uMode, 1.0f);
