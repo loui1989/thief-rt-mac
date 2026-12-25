@@ -224,14 +224,19 @@ void AnimLightFlagCells(sAnimLight *light, ObjID obj )
 // near dark -- eased from each brightness to the next rather than jumping to
 // it: The Black Parade's torches go up or down by up to a quarter of their
 // light eight times a second, the walls round them strobing with it. The path
-// tracer eases them itself (smooth_flicker), the same way. A lamp that goes
-// off and on, or a light a script switches, as the mission has it.
+// tracer eases them itself (smooth_flicker), the same way. So too one whose
+// whole cycle takes under half a second, whatever its kind: the lights on
+// The Black Parade's panels of dials go from dim to bright and back four to
+// six times a second. A lamp that goes off and on more slowly, or a light a
+// script switches, as the mission has it.
 void AnimLightShow(sAnimLight *light, ObjID obj, long time_change)
 {
    const int index = light->light_data_index;
    const BOOL flame = light->mode == ANIM_LIGHT_MODE_RAND_COHERENT ||
       ((light->mode == ANIM_LIGHT_MODE_RANDOM || light->mode == ANIM_LIGHT_MODE_FLICKER) &&
-       light->min_brightness >= light->max_brightness * 0.25f);
+       light->min_brightness >= light->max_brightness * 0.25f) ||
+      (light->mode <= ANIM_LIGHT_MODE_RANDOM || light->mode == ANIM_LIGHT_MODE_FLICKER) &&
+         light->time_rising_ms + light->time_falling_ms < 500;
 
    if (!g_AnimLightSmooth || RenderRTActive() || !flame || light->inactive || index < 0 ||
        index >= MAX_ANIM_LIGHTS || g_shown[index] < 0.0f) {

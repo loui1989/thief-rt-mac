@@ -26,6 +26,7 @@ void DarkHudFrame(void) {}
 #include "../../unixsrc/kexui/kexui.h"
 
 #include <appsfx.h>
+#include <drksave.h>
 #include <contentctx.h>
 #include <panltool.h>
 #include <movie_backend.h>
@@ -752,6 +753,22 @@ void DarkHudFrame(void)
          const char* m = s_movie;
          s_movie = nullptr;
          fprintf(stderr, "Subtitles: test film %s (%d)\n", m, int(MoviePanel(m)));
+      }
+   }
+   // (and THIEF_TEST_LOAD=game0003.sav: that saved game, two seconds into play)
+   static const char* s_load = getenv("THIEF_TEST_LOAD");
+   static double s_loadAt = -1.0;
+   if (s_load && *s_load) {
+      const double t = now_seconds();
+      if (s_loadAt < 0)
+         s_loadAt = t + 2.0;
+      else if (t >= s_loadAt) {
+         char path[DARK_CONTENT_MAX_PATH];
+         DarkContentMakeLoadPath(path, sizeof(path), s_load);
+         s_load = nullptr;
+         fprintf(stderr, "Test: loading %s\n", path);
+         DarkQuickLoadGameFile(path);
+         return;
       }
    }
    int dw = 0, dh = 0;
