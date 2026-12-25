@@ -528,13 +528,49 @@ static BOOL RenderNewSky(void)
 }
 
 
+// A test script's own camera (testdriver.cpp, "view:"/"cell:"): the scene from
+// there, the player left where he is. 0: none; 1: a place; 2: a cell's middle
+int   g_test_view = 0;
+int   g_test_view_cell = 0;
+float g_test_view_at[3], g_test_view_face[2];   // feet; pitch, heading, degrees
+
+static BOOL test_view(Position *pos)
+{
+   mxs_vector v;
+   int cell;
+   if (g_test_view == 2) {
+      cell = g_test_view_cell;
+      if (cell < 0 || cell >= wr_num_cells || WR_CELL(cell)->medium != MEDIA_AIR)
+         return FALSE;
+      v = WR_CELL(cell)->sphere_center;
+   } else {
+      v.x = g_test_view_at[0];
+      v.y = g_test_view_at[1];
+      v.z = g_test_view_at[2];
+   }
+   MakeLocationFromVector(&pos->loc, &v);
+   if (ComputeCellForLocation(&pos->loc) == CELL_INVALID)
+      return FALSE;
+   pos->fac.tx = 0;
+   pos->fac.ty = (mxs_ang)(int)(g_test_view_face[0] * (65536.0f / 360.0f));
+   pos->fac.tz = (mxs_ang)(int)(g_test_view_face[1] * (65536.0f / 360.0f));
+   return TRUE;
+}
+
 void cam_render_scene(Position *pos, float zoom)
 {
    float alpha;
    uchar rgb[3];
+   Position testpos;
    extern BOOL lgd3d_z_normal;
 
    CTIMER_START(kCTimerRendTotal);
+
+   if (g_test_view) {
+      testpos = *pos;
+      if (test_view(&testpos))
+         pos = &testpos;
+   }
 
    if (rendloop_clear)
       if (g_lgd3d) {

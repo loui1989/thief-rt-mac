@@ -32,6 +32,12 @@ extern "C" void *sel_registerName(const char *name);
 extern char **environ;
 #endif
 
+// (rendloop.c, portglw.c)
+extern "C" {
+extern int g_test_view, g_test_view_cell, g_glw_off;
+extern float g_test_view_at[3], g_test_view_face[2];
+}
+
 namespace testdriver {
 
 namespace {
@@ -279,7 +285,17 @@ void Tick(SDL_Window *w)
          s.resume = Clock::now() + std::chrono::milliseconds(150);
          return;
       }
-      if (verb == "shot")
+      // the scene from x,y,z facing pitch,heading; from a cell's middle
+      // (cell,pitch,heading); the walls from OpenGL's buffers or the old way
+      if (verb == "view") {
+         g_test_view = sscanf(arg.c_str(), "%f,%f,%f,%f,%f", &g_test_view_at[0], &g_test_view_at[1], &g_test_view_at[2],
+                              &g_test_view_face[0], &g_test_view_face[1]) == 5;
+      } else if (verb == "cell") {
+         g_test_view = sscanf(arg.c_str(), "%d,%f,%f", &g_test_view_cell, &g_test_view_face[0],
+                              &g_test_view_face[1]) == 3 ? 2 : 0;
+      } else if (verb == "buffers")
+         g_glw_off = arg == "0";
+      else if (verb == "shot")
          shot(w, arg.empty() ? "shot" : arg);
       else if (verb == "log")
          say("note", arg);

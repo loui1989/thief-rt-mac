@@ -81,8 +81,12 @@ static glw_slot *g_slots = NULL;
 static int g_pages = 0;
 static int g_565 = 0;
 
+int g_glw_off = 0;   // (a test script's, testdriver.cpp: "buffers:0")
+
 static int glw_wanted(void)
 {
+   if (g_glw_off)
+      return 0;
    static int s_env = -1;
    if (s_env < 0) {
       const char *e = getenv("DARK_GL_WORLD_BUFFERS");
@@ -624,6 +628,10 @@ void portal_glw_frame(const int *cells, int ncells)
       b->count = 0;
    }
    RenderBackendWorldEnd();
+   // (the sky, water and moving polygons come after the walls now, not in
+   // their back to front order: only where nothing nearer is. Off, as a
+   // screen flash or a first frame leaves it, they covered the walls.)
+   lgd3d_set_zcompare(TRUE);
    portal_glw_drawing = 1;
    g_t_draw += glw_now() - t2;
    g_n_draws += nused;

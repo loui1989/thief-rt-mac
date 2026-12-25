@@ -3837,6 +3837,14 @@ void RenderBackendSetWorldShadowMesh(const float *xyz, int triangles, const int 
 // Tarnished Mirror's harbour. Here they are in a vertex buffer once a
 // mission, their light maps in atlas pages, and a frame draws the cells in
 // view with a few draws a texture, the depth test sorting them out.
+// What is nearer than the depth's near end (a foot) drawn all the same, at
+// that end, as lgd3d's own polygons are (setz's clamp): clipped there, a wall
+// within a foot of the eye was a hole to what is behind it, a straight-edged
+// one, and a door or a torch lost its near side.
+#ifndef GL_DEPTH_CLAMP
+#define GL_DEPTH_CLAMP 0x864F
+#endif
+
 namespace worldbuf {
 struct Vertex { float x, y, z, u0, v0, u1, v1; };
 std::vector<Vertex> g_verts;                 // (kept: a new context's copy)
@@ -4009,6 +4017,7 @@ void RenderBackendWorldBegin(const float *cam, const float *prj, int frontCCW)
       glEnable(GL_CULL_FACE);
    glCullFace(GL_BACK);
    glFrontFace(frontCCW ? GL_CCW : GL_CW);
+   glEnable(GL_DEPTH_CLAMP);
    g_in = true;
 }
 
@@ -4070,6 +4079,7 @@ void RenderBackendWorldEnd(void)
    glUseProgram(g_sceneProgram);
    glUniform1f(uWorldMode, 0.0f);
    glDisable(GL_CULL_FACE);
+   glDisable(GL_DEPTH_CLAMP);
    glBindVertexArray(g_sceneVertexArray);
    apply_depth_state();
    apply_blend_state();
@@ -4223,6 +4233,7 @@ int RenderBackendModelBegin(void *model, const float *points, int npoints, const
    }
    glBindVertexArray(m->vao);
    apply_depth_state();
+   glEnable(GL_DEPTH_CLAMP);
    g_in = true;
    return 1;
 }
@@ -4275,6 +4286,7 @@ void RenderBackendModelEnd(void)
       return;
    g_in = false;
    glUniform1f(uMode, 0.0f);
+   glDisable(GL_DEPTH_CLAMP);
    glBindVertexArray(g_sceneVertexArray);
 }
 
