@@ -27,6 +27,7 @@
 #include <drkgoalt.h>
 #include <drkloot.h>
 #include <drkmenu.h>
+#include <drkkexui.h>
 #include <filevar.h>
 #include <simtime.h>
 #include <drksave.h>
@@ -42,6 +43,7 @@
 #include <sdestool.h>
 
 #include <config.h>
+#include <contentctx.h>
 #include <command.h>
 
 // Include these last
@@ -337,6 +339,17 @@ void cMissionLoopClient::OnFrame()
 
       STATE(kMainMenu):
          {
+            // load_save=<file>: a saved game of this campaign's, chosen while
+            // another was running (DarkSaveSwitchCampaign): straight into it
+            static BOOL s_loaded = FALSE;
+            char save[DARK_CONTENT_MAX_PATH];
+            if (!s_loaded && config_get_raw("load_save", save, sizeof(save)) && save[0])
+            {
+               s_loaded = TRUE;
+               if (SUCCEEDED(DarkQuickLoadGameFile(save)))
+                  break;   // (the state to go on from is the save's)
+               gMissLoop.next_state = kMainMenu;
+            }
             SwitchToMainMenuMode(TRUE); 
          }
       NEXT(); 
@@ -419,6 +432,10 @@ void cMissionLoopClient::OnFrame()
             if (config_is_defined("mission_loop_test"))
                MissionDiagnosticsIssue("INFO","mission-loop-test",
                   "mission preparation completed; entering gameplay");
+            // (no menu page left under the game: a save loaded with no main
+            // menu before it, load_save, left its loading page)
+            DarkKexUIPanelExit();
+
             AutoAppIPtr_(SimManager,pSimMan); 
             pSimMan->StartSim(); 
 

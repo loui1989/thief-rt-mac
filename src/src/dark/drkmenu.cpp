@@ -7,6 +7,7 @@
 #include <drkmenu.h>
 #include <drkkexui.h>
 #include <drkcampaigns.h>
+#include <tagfile.h>
 #include <appagg.h>
 #include <drkpanl.h>
 #include <drkmislp.h>
@@ -339,15 +340,175 @@ void DarkCampaignList(std::vector<sDarkCampaign>& out)
    }
 }
 
-bool DarkCampaignLaunch(const sDarkCampaign& campaign)
+//
+// Whose a saved game is
+//
+
+static const char* const kSaveOwnerTag = "SAVECAMPGN";
+
+struct sSaveOwner
 {
+   char fmName[256];   // (empty: the original campaign)
+   char mode[32];      // (configured or vanilla: of the original campaign, whose gamesys the mods change)
+};
+
+HRESULT DarkSaveOwnerWrite(ITagFile* file)
+{
+   sSaveOwner o;
+   memset(&o, 0, sizeof(o));
+   strncpy(o.fmName, DarkContentFMName(), sizeof(o.fmName) - 1);
+   strncpy(o.mode, DarkContentMode(), sizeof(o.mode) - 1);
+   TagFileTag tag;
+   memset(&tag, 0, sizeof(tag));
+   strncpy(tag.label, kSaveOwnerTag, sizeof(tag.label) - 1);
+   TagVersion v = { 1, 0 };
+   if (FAILED(file->OpenBlock(&tag, &v)))
+      return E_FAIL;
+   const BOOL whole = file->Write((char*)&o, sizeof(o)) == sizeof(o);
+   return SUCCEEDED(file->CloseBlock()) && whole ? S_OK : E_FAIL;
+}
+
+static std::string ReadSaveString(ITagFile* file, const char* name, BOOL counted)
+{
+   TagFileTag tag;
+   memset(&tag, 0, sizeof(tag));
+   strncpy(tag.label, name, sizeof(tag.label) - 1);
+   TagVersion v = { 0x7fffffff, 0 };   // (any)
+   if (FAILED(file->OpenBlock(&tag, &v)))
+      return "";
+   char buf[260];
+   memset(buf, 0, sizeof(buf));
+   int skip = 0;
+   if (counted)
+      file->Read((char*)&skip, sizeof(skip));
+   file->Read(buf, sizeof(buf) - 1);
+   file->CloseBlock();
+   return buf;
+}
+
+static std::vector<std::string> FanMissionFolders()
+{
+   std::vector<std::string> out;
+   char pattern[DARK_CONTENT_MAX_PATH];
+   MakeContentPath(pattern, sizeof(pattern), DarkContentFMRoot(), "*");
+   sPlatformFileFind find = {};
+   if (!PlatformFindFirst(pattern, &find))
+      return out;
+   do
+      if ((find.attributes & kPlatformFileDirectory) && find.name[0] != '.')
+         out.push_back(find.name);
+   while (PlatformFindNext(&find));
+   PlatformFindClose(&find);
+   return out;
+}
+
+eDarkSaveOwner DarkSaveOwner(ITagFile* file, sDarkCampaign& owner)
+{
+   owner = sDarkCampaign();
+   if (!file)
+      return kSaveOwnerCurrent;
+   const std::string nowFM = DarkContentFMName();
+   const bool nowVanilla = !_stricmp(DarkContentMode(), "vanilla");
+   const auto has = [](const std::string& fm, const std::string& name)
+   {
+      char dir[DARK_CONTENT_MAX_PATH];
+      MakeContentPath(dir, sizeof(dir), DarkContentFMRoot(), fm.c_str());
+      return ContentFileExists(dir, name.c_str()) != FALSE;
+   };
+
+   // written in it
+   TagFileTag tag;
+   memset(&tag, 0, sizeof(tag));
+   strncpy(tag.label, kSaveOwnerTag, sizeof(tag.label) - 1);
+   TagVersion v = { 1, 0 };
+   if (SUCCEEDED(file->OpenBlock(&tag, &v)))
+   {
+      sSaveOwner o;
+      memset(&o, 0, sizeof(o));
+      const BOOL whole = file->Read((char*)&o, sizeof(o)) == sizeof(o);
+      file->CloseBlock();
+      if (whole)
+      {
+         o.fmName[sizeof(o.fmName) - 1] = o.mode[sizeof(o.mode) - 1] = '\0';
+         owner.fmName = o.fmName;
+         owner.vanilla = !_stricmp(o.mode, "vanilla");
+         owner.name = owner.fmName;
+         if (!_stricmp(nowFM.c_str(), o.fmName) && owner.vanilla == nowVanilla)
+            return kSaveOwnerCurrent;
+         if (owner.fmName.empty())
+            return kSaveOwnerOther;
+         for (const std::string& fm : FanMissionFolders())
+            if (!_stricmp(fm.c_str(), o.fmName))
+            {
+               owner.fmName = fm;
+               return kSaveOwnerOther;
+            }
+         return kSaveOwnerMissing;
+      }
+   }
+
+   // One from before that was: a fan campaign has the gamesys and the mission
+   // the save is of in its folder; the original campaign's gamesys is in none.
+   std::string gam = ReadSaveString(file, "GAM_FILE", FALSE);
+   const size_t slash = gam.find_last_of("/\\");
+   if (slash != std::string::npos)
+      gam.erase(0, slash + 1);
+   std::string mission = ReadSaveString(file, "DARKMISS", TRUE);
+   if (gam.empty() || mission.empty())
+      return kSaveOwnerCurrent;
+   if (mission.find('.') == std::string::npos)
+      mission += ".mis";
+   std::string found;
+   for (const std::string& fm : FanMissionFolders())
+      if (has(fm, gam) && has(fm, mission))
+      {
+         if (!_stricmp(fm.c_str(), nowFM.c_str()))
+            return kSaveOwnerCurrent;
+         if (found.empty())
+            found = fm;
+      }
+   if (!found.empty())
+   {
+      owner.fmName = owner.name = found;
+      return kSaveOwnerOther;
+   }
+   // (a fan mission that uses the game's own gamesys: only the one it is
+   // loaded from can be told, by having the mission)
+   if (nowFM.empty() || has(nowFM, mission))
+      return kSaveOwnerCurrent;
+   return kSaveOwnerOther;   // (the original campaign's)
+}
+
+// A saved game about to be loaded: 1, it is another campaign's, and the game
+// starts again with that and loads it there (this doesn't return then, as a
+// rule); -1, that campaign isn't here; 0, it is this one's.
+int DarkSaveSwitchCampaign(ITagFile* file, const char* path)
+{
+   sDarkCampaign owner;
+   switch (DarkSaveOwner(file, owner))
+   {
+      case kSaveOwnerOther:
+         mprintf("Saved game %s is of another campaign (%s): starting that\n", path,
+                 owner.fmName.empty() ? "the original" : owner.fmName.c_str());
+         return DarkCampaignLaunch(owner, path) ? 1 : 0;
+      case kSaveOwnerMissing:
+         mprintf("Saved game %s is of a campaign that isn't installed: %s\n", path, owner.fmName.c_str());
+         return -1;
+      default:
+         return 0;
+   }
+}
+
+bool DarkCampaignLaunch(const sDarkCampaign& campaign, const char* loadSave)
+{
+   char loadArgument[DARK_CONTENT_MAX_PATH + 16];
    char modeArgument[48];
    char fmArgument[DARK_CONTENT_MAX_PATH + 4];
    _snprintf(modeArgument, sizeof(modeArgument) - 1, "content=%s",
              campaign.vanilla ? "vanilla" : "configured");
    modeArgument[sizeof(modeArgument) - 1] = '\0';
    // (straight back to the menus: the start's movies were seen at this start)
-   const char* arguments[3] = { modeArgument, NULL, NULL };
+   const char* arguments[4] = { modeArgument, NULL, NULL, NULL };
    int count = 1;
    if (!campaign.fmName.empty())
    {
@@ -356,6 +517,12 @@ bool DarkCampaignLaunch(const sDarkCampaign& campaign)
       arguments[count++] = fmArgument;
    }
    arguments[count++] = "skip_intro=1";
+   if (loadSave && loadSave[0])
+   {
+      _snprintf(loadArgument, sizeof(loadArgument) - 1, "load_save=%s", loadSave);
+      loadArgument[sizeof(loadArgument) - 1] = '\0';
+      arguments[count++] = loadArgument;
+   }
    const char* directory = campaign.gameDirectory.empty() ? DarkContentBasePath()
                                                           : campaign.gameDirectory.c_str();
    if (!PlatformRelaunchSelf(arguments, count, directory))

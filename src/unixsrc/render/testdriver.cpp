@@ -36,6 +36,7 @@ extern char **environ;
 extern "C" {
 void RenderRTTestSet(const char *setting);
 extern int g_MantleTrace, g_MantleSurvey;
+void CommandExecute(char *command);
 extern int g_test_view, g_test_view_cell, g_glw_off, g_MdGlOff;
 extern float g_test_view_at[3], g_test_view_face[2];
 }
@@ -311,6 +312,11 @@ void Tick(SDL_Window *w)
          g_glw_off = arg == "0";
       else if (verb == "models")
          g_MdGlOff = arg == "0";
+      else if (verb == "cmd") {   // a command of the game's: cmd:quick_save
+         say("cmd", arg);
+         std::string line = arg;
+         CommandExecute(&line[0]);
+      }
       else if (verb == "mantlesurvey")   // N ledges of the mission climbed, in the log (drkgame.cpp)
          g_MantleSurvey = std::max(1, atoi(arg.c_str()));
       else if (verb == "mantlelog")   // each step of a climb, in the log (phclimb.cpp)

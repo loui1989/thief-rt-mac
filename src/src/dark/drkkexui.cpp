@@ -423,6 +423,8 @@ int thief_refresh_save_slots(lua_State*)
          file = TagFileOpen(path.c_str(), kTagOpenRead);
          there = file && DarkLoadGameDescription(file, desc, sizeof(desc));
       }
+      sDarkCampaign owner;
+      const eDarkSaveOwner whose = there ? DarkSaveOwner(file, owner) : kSaveOwnerCurrent;
       int simTime = 0, diff = 0, mission = 0;
       if (there) {
          if (FILE* f = fopen((path + ".kex").c_str(), "r")) {
@@ -445,7 +447,18 @@ int thief_refresh_save_slots(lua_State*)
       SafeRelease(file);
       slots.push_back(slot);
       exists.push_back(there ? 1 : 0);
-      missions.push_back(there ? (mission > 0 ? mission_title(mission) : std::string(desc)) : std::string());
+      std::string title = there ? (mission > 0 ? mission_title(mission) : std::string(desc)) : std::string();
+      if (whose != kSaveOwnerCurrent) {
+         // (another campaign's: its missions' titles aren't at hand; the
+         // save's own line has it, with the time after)
+         title = desc;
+         const size_t space = title.find_last_of(' ');
+         if (space != std::string::npos && title.find(':', space) != std::string::npos)
+            title.erase(space);
+         if (whose == kSaveOwnerMissing)
+            title += " (" + owner.fmName + ": not installed)";
+      }
+      missions.push_back(title);
       times.push_back(simTime);
       stamps.push_back(there ? int(st.st_mtime) : 0);
       diffs.push_back(diff);

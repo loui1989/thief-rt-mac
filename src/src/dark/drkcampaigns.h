@@ -3,6 +3,7 @@
 // the Remastered menus' Campaign page.
 #pragma once
 
+#include <comtools.h>
 #include <string>
 #include <vector>
 
@@ -15,5 +16,17 @@ struct sDarkCampaign
 };
 
 void DarkCampaignList(std::vector<sDarkCampaign>& out);
-// Start it: a new copy of the game, with it; this one quits.
-bool DarkCampaignLaunch(const sDarkCampaign& campaign);
+// Start it: a new copy of the game, with it; this one quits. (loadSave: and
+// that saved game in it, straight away)
+bool DarkCampaignLaunch(const sDarkCampaign& campaign, const char* loadSave = nullptr);
+
+// Whose a saved game is (all campaigns' are in one folder): as written in it,
+// or, in one from before that was, by the gamesys and mission it is of.
+enum eDarkSaveOwner
+{
+   kSaveOwnerCurrent,   // this campaign's, or there is no telling
+   kSaveOwnerOther,     // another's: owner
+   kSaveOwnerMissing,   // another's, not installed here (any more): owner.fmName
+};
+F_DECLARE_INTERFACE(ITagFile);
+eDarkSaveOwner DarkSaveOwner(ITagFile* file, sDarkCampaign& owner);

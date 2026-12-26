@@ -134,6 +134,10 @@ HRESULT DarkSaveGameInternal(const char* descstr, ITagFile* file)
    
 }
 
+// (drkmenu.cpp, with the campaigns)
+HRESULT DarkSaveOwnerWrite(ITagFile* file);
+int DarkSaveSwitchCampaign(ITagFile* file, const char* path);
+
 static TagFileTag checkpoint_tag = { "MISSTART" }; 
 static TagVersion checkpoint_ver = { 1, 0 } ;
 
@@ -170,6 +174,9 @@ HRESULT DarkSaveGame(const char* descstr, ITagFile* file)
 
    if (FAILED(file->CloseBlock()))
       return kDarkSaveBlockClose; 
+
+   // whose it is: all campaigns' saves are in one folder
+   DarkSaveOwnerWrite(file);
 
    return result; 
 }
@@ -478,6 +485,16 @@ long DarkQuickLoadGameFile(const char* filename)
    
    if (!file)
       return kQuickLoadNoFile; 
+
+   // Another campaign's: the game starts again with that one, and loads it
+   // there. (Loaded in this one, its mission was not found, or was another of
+   // the same number.) One that isn't installed: what is being played goes on.
+   const int other = DarkSaveSwitchCampaign(file, filename);
+   if (other)
+   {
+      SafeRelease(file);
+      return other > 0 ? S_OK : kQuickLoadNoFile;
+   }
 
    long retval = kQuickLoadFailed; 
    
