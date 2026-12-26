@@ -184,6 +184,8 @@ void shot(SDL_Window *w, const std::string &name)
 {
    const std::string path = st().dir + "/" + name + ".png";
 #ifdef __APPLE__
+   // (a display gone to sleep gives no picture: woken for it, a minute)
+   run({"/bin/sh", "-c", "/usr/bin/caffeinate -u -t 60 >/dev/null 2>&1 & sleep 0.7"});
    SDL_SysWMinfo info;
    SDL_VERSION(&info.version);
    long number = 0;
