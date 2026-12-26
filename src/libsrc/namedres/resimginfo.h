@@ -30,6 +30,7 @@ struct sResImageInfo
    char  illumMap[160];    // its glow map, resource path (no extension)
    int   forceOpaque;
    int   terrainScaleW, terrainScaleH;   // 0: not given
+   int   uiScaleW, uiScaleH;             // its size on a panel's canvas, 0: its own
    int   materialOnly;     // render_material_only (1: the passes alone)
    int   passCount;        // render passes (resmatpass.h)
    sResMatPass passes[RES_MAT_MAX_PASSES];

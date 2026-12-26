@@ -44,6 +44,7 @@ extern "C" void PlayerDescribeCamera(char *buf, int size);   // (plyrloop.cpp)
 
 #include "app_icon_data.h"
 #include "runtime.h"
+#include "../../libsrc/namedres/respanelpic.h"
 #include "testdriver.h"
 #ifdef DARK_RT
 #include "rt_backend_internal.h"
@@ -3090,7 +3091,24 @@ static void present_legacy_frame(const void *pixels, int width, int height,
    glActiveTexture(GL_TEXTURE0);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-   if (depth == 16) {
+   // (a panel's picture in high resolution, the canvas over it: respanelpic.h)
+   static std::vector<uint8_t> s_panel;
+   static unsigned s_panelGeneration = 0;
+   int panelW = 0, panelH = 0;
+   if (g_overlayStorage != 48)
+      s_panelGeneration = 0;   // (the canvas in between: all anew)
+   const int panel = g_scene || depth != 16 ? 0
+      : PanelPicCompose(pixels, width, height, rowBytes, &s_panelGeneration, &panelW, &panelH, [](size_t size) {
+           s_panel.resize(size);
+           return s_panel.data();
+        });
+   if (panel) {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      if (panel == 2)
+         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, panelW, panelH, 0, GL_RGBA, GL_UNSIGNED_BYTE, s_panel.data());
+      g_overlayStorage = 48;   // (neither of the canvas's below)
+   } else if (depth == 16) {
       // The legacy canvas is already tightly packed RGB565. Upload it in its
       // native format and let the fragment shader apply Dark's index-zero
       // gameplay transparency key. Expanding a native-resolution Android

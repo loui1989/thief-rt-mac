@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 #ifdef __MINGW32__
@@ -312,9 +313,10 @@ void Tick(SDL_Window *w)
          g_glw_off = arg == "0";
       else if (verb == "models")
          g_MdGlOff = arg == "0";
-      else if (verb == "cmd") {   // a command of the game's: cmd:quick_save
+      else if (verb == "cmd") {   // a command of the game's: cmd:quick_save, cmd:test_book+m1note,parch
          say("cmd", arg);
          std::string line = arg;
+         std::replace(line.begin(), line.end(), '+', ' ');
          CommandExecute(&line[0]);
       }
       else if (verb == "mantlesurvey")   // N ledges of the mission climbed, in the log (drkgame.cpp)

@@ -54,6 +54,8 @@ struct RgWin32SurfaceCreateInfo { void *hinstance; void *hwnd; };
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_metal.h>
 
+#include "../../libsrc/namedres/respanelpic.h"
+
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -458,7 +460,7 @@ void read_settings(FILE *f, int &version)
       else if (k == "heat_haze") g_cfg.heatHaze = std::clamp(value, 0.0f, 3.0f);
       else if (k == "volumetric_smoke") g_cfg.smoke = std::clamp(value, 0.0f, 4.0f);
       // (the test, the double shown ahead of you, is never kept: on)
-      else if (k == "player_body") g_cfg.playerBody = std::clamp(int(value), 0, 1);
+      else if (k == "player_body") g_cfg.playerBody = std::clamp(int(value), 0, 2);   // (2: the test, never saved)
       else if (k == "player_seen") g_cfg.playerLegs = value != 0;   // (player_legs, on by default before, read no more)
       else if (k == "shadow_alert") g_cfg.shadowAlert = std::clamp(int(value), 0, 1);
       else if (k == "light_soft") g_cfg.lightSoft = std::clamp(value, 0.0f, 4.0f);
@@ -5228,6 +5230,33 @@ void SetCanvas(const void *pixels, int width, int height, int rowBytes, int dept
    if (!g_active || !pixels || width <= 0 || height <= 0)
       return;
    FrameTexture &t = g_canvasTex;
+   // (a panel's picture in high resolution, the canvas over it: respanelpic.h)
+   if (!scene && depth == 16) {
+      static unsigned s_generation = 0;
+      int pw = 0, ph = 0;
+      unsigned last = t.raw.empty() ? s_generation : s_generation - 1;   // (the canvas in between: all anew)
+      const int did = PanelPicCompose(pixels, width, height, rowBytes, &last, &pw, &ph, [&t](size_t size) {
+         t.rgba.resize(size);
+         return t.rgba.data();
+      });
+      if (did) {
+         s_generation = last;
+         if (did == 2 || t.width != pw || t.height != ph) {
+            t.width = pw;
+            t.height = ph;
+            t.raw.clear();
+            t.filter = RG_SAMPLER_FILTER_LINEAR;
+            t.dirty = true;
+         }
+         g_canvas.valid = true;
+         g_canvas.scene = false;
+         g_canvas.viewport = viewport;
+         g_canvas.width = width;
+         g_canvas.height = height;
+         return;
+      }
+   }
+   t.filter = RG_SAMPLER_FILTER_NEAREST;
    // Only the rows that changed since last frame converted (the HUD and
    // the text rarely change; converting all of it every frame, and comparing
    // the result with last frame's, was some 8% of the frame), uploaded only

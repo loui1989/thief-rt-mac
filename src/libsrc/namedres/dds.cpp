@@ -523,6 +523,70 @@ extern "C" int ResImageShrinkTrueColor(grs_bitmap* bm, int maxSide)
    return 1;
 }
 
+// A true-colour image brought down to w x h in place (each pixel the mean of
+// the area it covers, colour weighted by alpha); nonzero if it was. For the
+// images of a panel's canvas (resimage.cpp, ApplyUiScale).
+extern "C" int ResImageUiScale(grs_bitmap* bm, int w, int h)
+{
+   if (!bm || bm->type != BMT_FLAT16 || w < 1 || h < 1 || w > bm->w || h > bm->h)
+      return 0;
+   uint8* rgba = const_cast<uint8*>(ResTrueColorFind(bm));
+   const int ow = bm->w, oh = bm->h;
+   if (!rgba || bm->row != ow * 2 || rgba != bm->bits + static_cast<size_t>(ow) * oh * 2)
+      return 0;   // (laid out as ResDdsReadImage and ResPngReadImage make them only)
+   const size_t n = static_cast<size_t>(w) * h;
+   uint8* made = static_cast<uint8*>(std::malloc(n * 4));
+   if (!made)
+      return 0;
+   for (int y = 0; y < h; ++y)
+   {
+      const float y0 = static_cast<float>(y) * oh / h, y1 = static_cast<float>(y + 1) * oh / h;
+      for (int x = 0; x < w; ++x)
+      {
+         const float x0 = static_cast<float>(x) * ow / w, x1 = static_cast<float>(x + 1) * ow / w;
+         float sum[4] = {}, plain[3] = {}, area = 0;
+         for (int sy = static_cast<int>(y0); sy < oh && sy < y1; ++sy)
+         {
+            const float fy = (sy + 1 < y1 ? sy + 1 : y1) - (sy > y0 ? sy : y0);
+            for (int sx = static_cast<int>(x0); sx < ow && sx < x1; ++sx)
+            {
+               const float f = fy * ((sx + 1 < x1 ? sx + 1 : x1) - (sx > x0 ? sx : x0));
+               const uint8* p = rgba + (static_cast<size_t>(sy) * ow + sx) * 4;
+               for (int c = 0; c < 3; ++c)
+               {
+                  sum[c] += f * p[c] * p[3];
+                  plain[c] += f * p[c];
+               }
+               sum[3] += f * p[3];
+               area += f;
+            }
+         }
+         uint8* d = made + (static_cast<size_t>(y) * w + x) * 4;
+         for (int c = 0; c < 3; ++c)
+            d[c] = static_cast<uint8>((sum[3] > 0 ? sum[c] / sum[3] : area > 0 ? plain[c] / area : 0) + 0.5f);
+         d[3] = static_cast<uint8>((area > 0 ? sum[3] / area : 0) + 0.5f);
+      }
+   }
+   // the 16-bit pixels, and the RGBA right after them
+   const ushort flags = bm->flags;
+   const uchar align = bm->align;
+   const ushort format = flags & 0x700;
+   uint16* out = reinterpret_cast<uint16*>(bm->bits);
+   uint8* moved = reinterpret_cast<uint8*>(out + n);
+   std::memcpy(moved, made, n * 4);
+   std::free(made);
+   for (size_t i = 0; i < n; ++i)
+   {
+      const RgbaPixel p{moved[i * 4], moved[i * 4 + 1], moved[i * 4 + 2], moved[i * 4 + 3]};
+      out[i] = format == BMF_RGB_4444 ? Pack4444(p) : format == BMF_RGB_1555 ? Pack1555(p) : Pack565(p);
+   }
+   gr_init_bitmap(bm, bm->bits, BMT_FLAT16, flags, w, h);
+   bm->flags = flags;
+   bm->align = align;
+   ResTrueColorRegister(bm, moved);
+   return 1;
+}
+
 uint8* ResDdsReadPalette(IStoreStream*, IResMemOverride* pResMem)
 {
    if (!pResMem)

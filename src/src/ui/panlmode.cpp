@@ -134,6 +134,9 @@ BOOL cPanelLoopClient::PanelEventHandler(uiEvent *ev, Region *reg, void *data)
 
 // Image Drawer
 
+// (the panel's picture in full resolution, where it has one: respanelpic.h)
+extern "C" void ResPanelPictureShow(const grs_bitmap* bm);
+
 void cPanelLoopClient::DrawImage(ePanelModeImage which, BOOL center)
 {
    IImageSource* image = mpPanel->GetImage(which);
@@ -148,6 +151,8 @@ void cPanelLoopClient::DrawImage(ePanelModeImage which, BOOL center)
          y = (grd_canvas->bm.h - bm->h)/2; 
       }
       gr_bitmap(bm,x,y);
+      if (which == kPanelBG)
+         ResPanelPictureShow(x == 0 && y == 0 ? bm : NULL);
       image->Unlock(); 
       SafeRelease(image); 
    }
@@ -220,6 +225,7 @@ STDMETHODIMP_(eLoopMessageResult) cPanelLoopClient::ReceiveMessage(eLoopMessage 
             if (!(desc->flags & kPanelPreserveScreen))
                gr_clear(0);
 
+         ResPanelPictureShow(NULL);
          DrawImage(kPanelBG, desc->flags & kPanelCenterBG);
          DrawImage(kPanelFG, desc->flags & kPanelCenterFG);
       }
@@ -238,6 +244,7 @@ STDMETHODIMP_(eLoopMessageResult) cPanelLoopClient::ReceiveMessage(eLoopMessage 
          // fall through
       case kMsgSuspendMode: 
       {
+         ResPanelPictureShow(NULL);
          SetTheGUImethods(mpOldGUImethods); 
       }
       break; 

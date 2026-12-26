@@ -15,6 +15,7 @@
 #include <tga.h>
 #include <bitmap.h>
 #include <restruecolor.h>
+#include <respanelpic.h>
 #include <resimginfo.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -380,6 +381,11 @@ static void ParseMaterialFile(IStore* pStore, const char* fileName, sResImageInf
 			info->terrainScaleW = atoi(a);
 			info->terrainScaleH = n >= 3 ? atoi(b) : info->terrainScaleW;
 		}
+		else if (!_stricmp(key, "ui_scale") && n >= 2)
+		{
+			info->uiScaleW = (int)(atof(a) + 0.5);
+			info->uiScaleH = n >= 3 ? (int)(atof(b) + 0.5) : info->uiScaleW;
+		}
 	}
 	free(text);
 }
@@ -578,6 +584,51 @@ extern "C" void ResImageFreeCopyAttachments(const void* bitmap)
 	ResImageInfoForget(bitmap);
 }
 
+// A panel's image at a higher resolution than the canvas it is drawn on
+// (its .mtl's ui_scale, NewDark: the Remastered's books, scrolls, cursor):
+// brought to the size it stands for. Drawn as it was, a book's page was
+// twice the size, its text over the wrong part of it. A whole panel's
+// picture is kept in full besides, to be shown so (respanelpic.h).
+extern "C" int ResImageUiScale(grs_bitmap* bm, int w, int h);
+
+static void ApplyUiScale(grs_bitmap* bm)
+{
+	int w = 0, h = 0;
+	{
+		sResImageInfo* info = (sResImageInfo*)calloc(1, sizeof(sResImageInfo));
+		if (info && ResImageInfoFind(bm, info))
+			w = info->uiScaleW, h = info->uiScaleH;
+		free(info);
+	}
+	if (w <= 0 || h <= 0 || (bm->w <= w && bm->h <= h))
+		return;
+	const unsigned char* rgba = ResTrueColorFind(bm);
+	if (rgba && w >= 320)
+	{
+		const size_t size = (size_t)bm->w * bm->h * 4;
+		if (unsigned char* full = (unsigned char*)malloc(size))
+		{
+			memcpy(full, rgba, size);
+			PanelPicNote(bm, full, bm->w, bm->h);
+		}
+	}
+	if (!ResImageUiScale(bm, w, h))
+		PanelPicForget(bm);
+}
+
+// a panel's picture put up (panlmode.cpp), NULL: none
+extern "C" void ResPanelPictureShow(const grs_bitmap* bm)
+{
+	if (!bm || bm->type != BMT_FLAT16)
+	{
+		PanelPicShow(nullptr, nullptr, 0, 0, 0, 0);
+		return;
+	}
+	const ushort format = bm->flags & 0x700;
+	PanelPicShow(bm, bm->bits, bm->row, bm->w, bm->h,
+	             format == BMF_RGB_4444 ? 2 : format == BMF_RGB_1555 ? 1 : 0);
+}
+
 void* cImageResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride* pResMem)
 {
 	cAutoResThreadLock lock{};
@@ -679,6 +730,7 @@ void* cImageResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride*
 		ImageHackAutoSetTransparency(bm, 0);
 	}
 	NoteImageInfo(bm, m_pStore, m_pName);
+	ApplyUiScale(bm);
 	if (pSize)
 		*pSize = pResMem->GetSize(bm);
 
@@ -698,6 +750,7 @@ BOOL cImageResource::FreeData(void* pUntypedData, ulong nSize, IResMemOverride* 
 		g_tmgr->unload_texture(pData);
 	ResTrueColorForget(pData);
 	ResImageInfoForget(pData);
+	PanelPicForget(pData);
 
 	pResMem->ResFree(pData);
 
