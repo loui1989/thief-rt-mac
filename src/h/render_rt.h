@@ -33,6 +33,8 @@ enum eRenderRTWorldFlags {
 };
 
 int RenderRTActive(void);
+// a test script's setting for the path tracer ("key=value")
+void RenderRTTestSet(const char *setting);
 // the renderer's running notes wanted in the log (log_detail, THIEF_RT_LOG_DETAIL, the performance log)
 int RenderRTLogDetail(void);
 

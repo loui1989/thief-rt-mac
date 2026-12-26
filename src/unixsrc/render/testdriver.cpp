@@ -34,6 +34,7 @@ extern char **environ;
 
 // (rendloop.c, portglw.c)
 extern "C" {
+void RenderRTTestSet(const char *setting);
 extern int g_test_view, g_test_view_cell, g_glw_off, g_MdGlOff;
 extern float g_test_view_at[3], g_test_view_face[2];
 }
@@ -297,6 +298,10 @@ void Tick(SDL_Window *w)
          g_glw_off = arg == "0";
       else if (verb == "models")
          g_MdGlOff = arg == "0";
+      else if (verb == "rt") {   // a path tracer's setting: rt:reach=20
+         RenderRTTestSet(arg.c_str());
+         say("rt", arg);
+      }
       else if (verb == "shot")
          shot(w, arg.empty() ? "shot" : arg);
       else if (verb == "log")

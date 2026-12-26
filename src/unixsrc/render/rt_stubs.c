@@ -4,6 +4,7 @@
 #include <render_rt.h>
 
 int RenderRTActive(void) { return 0; }
+void RenderRTTestSet(const char *setting) { (void)setting; }
 int RenderRTPlayerBodyActive(void) { return 0; }
 int RenderRTSkyFaceWanted(void) { return -1; }
 int RenderRTSkyFaceSize(void) { return 0; }

@@ -67,6 +67,7 @@ struct RgWin32SurfaceCreateInfo { void *hinstance; void *hwnd; };
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <tuple>
 #include <deque>
@@ -357,14 +358,35 @@ int preset_by_name(const char *name)
 constexpr float kDefaultsSpriteGlow = 1.0f;
 extern "C" int g_PlayerShadowAlert;   // (src/render/objlight.c: the guards noticing his shadow)
 
+void read_settings(FILE *f, int &version);
+
 void load_settings()
 {
    FILE *f = fopen(settings_path().c_str(), "r");
    if (!f)
       return;
+   int version = 1;
+   read_settings(f, version);
+   fclose(f);
+   // settings saved before version 2: the flame glow was unused (0.35)
+   if (version < 2)
+      g_cfg.spriteGlow = kDefaultsSpriteGlow;
+   // (in the log, so a value changed in the panel can be found again)
+   fprintf(stderr, "RT: settings at start: upscale %d, output height %d, dynamic resolution %d fps, light %.3f, "
+                   "ambient %.2fx, sky %.3f, light size %.3f, glow %.3f, flame glow %.3f, bounces %d, volumetric %d, "
+                   "bloom %d, materials %d, bump %.2f, crevice %.2f, parallax %.3f, polish %d, water %d, reach %d, "
+                   "lights tried %d, frame cap %d\n",
+           g_cfg.upscale, g_cfg.outputHeight, g_cfg.dynres, g_cfg.light, g_cfg.ambient, g_cfg.sky, g_cfg.lightSize,
+           g_cfg.glow, g_cfg.spriteGlow, g_cfg.gi, int(g_cfg.volumetric), int(g_cfg.bloom), int(g_cfg.materials),
+           g_cfg.bump, g_cfg.crevice, g_cfg.parallax, int(g_cfg.polish), g_cfg.water, g_cfg.reach, g_cfg.candidates,
+           g_cfg.frameCap);
+}
+
+// (each "key = value" of a settings file, or a test script's: RenderRTTestSet)
+void read_settings(FILE *f, int &version)
+{
    char key[64];
    float value;
-   int version = 1;
    while (fscanf(f, " %63[a-z_] = %f", key, &value) == 2) {
       const std::string k = key;
       if (k == "upscale") g_cfg.upscale = std::clamp(int(value), 0, 5);
@@ -450,19 +472,6 @@ void load_settings()
       else if (k == "frame_cap") g_cfg.frameCap = std::clamp(int(value), 30, 240);
       else if (k == "frame_generation") g_cfg.frameGen = value != 0;
    }
-   fclose(f);
-   // settings saved before version 2: the flame glow was unused (0.35)
-   if (version < 2)
-      g_cfg.spriteGlow = kDefaultsSpriteGlow;
-   // (in the log, so a value changed in the panel can be found again)
-   fprintf(stderr, "RT: settings at start: upscale %d, output height %d, dynamic resolution %d fps, light %.3f, "
-                   "ambient %.2fx, sky %.3f, light size %.3f, glow %.3f, flame glow %.3f, bounces %d, volumetric %d, "
-                   "bloom %d, materials %d, bump %.2f, crevice %.2f, parallax %.3f, polish %d, water %d, reach %d, "
-                   "lights tried %d, frame cap %d\n",
-           g_cfg.upscale, g_cfg.outputHeight, g_cfg.dynres, g_cfg.light, g_cfg.ambient, g_cfg.sky, g_cfg.lightSize,
-           g_cfg.glow, g_cfg.spriteGlow, g_cfg.gi, int(g_cfg.volumetric), int(g_cfg.bloom), int(g_cfg.materials),
-           g_cfg.bump, g_cfg.crevice, g_cfg.parallax, int(g_cfg.polish), g_cfg.water, g_cfg.reach, g_cfg.candidates,
-           g_cfg.frameCap);
 }
 
 void save_settings()
@@ -880,7 +889,56 @@ void job_name(MatJob &j)
    snprintf(j.name, sizeof(j.name), "m_%s_%08x", rtmat::file_safe(j.source).c_str(), h);
 }
 
+// The path tracer's own texture made by the thread that made the maps (its
+// library's patch 0036: the maps decoded, the uploads queued), so that giving
+// it on the main thread is only a name put in a table: 3 to 10 ms each there
+// before, hundreds of them in a mission's first seconds. Not while the path
+// tracer closes (g_prepareLock).
+std::shared_mutex g_prepareLock;
+bool g_prepareOpen = false;
+
+void prepare_ahead(const char *name, const uint8_t *pixels, int w, int h)
+{
+   std::shared_lock<std::shared_mutex> open(g_prepareLock);
+   if (!g_prepareOpen || !g_lib || !pixels || w <= 0 || h <= 0)
+      return;
+   using Fn = void (*)(const RgOriginalTextureInfo *);
+   static const Fn fn = reinterpret_cast<Fn>(dlsym(g_lib, "rgThiefPrepareTexture"));
+   if (!fn)
+      return;
+   auto details = RgOriginalTextureDetailsEXT{
+      .sType = RG_STRUCTURE_TYPE_ORIGINAL_TEXTURE_DETAILS_EXT,
+      .pNext = nullptr,
+      .flags = 0,
+      .format = RG_FORMAT_R8G8B8A8_SRGB,
+   };
+   auto info = RgOriginalTextureInfo{
+      .sType = RG_STRUCTURE_TYPE_ORIGINAL_TEXTURE_INFO,
+      .pNext = &details,
+      .pTextureName = name,
+      .pPixels = pixels,
+      .size = {uint32_t(w), uint32_t(h)},
+      .filter = RG_SAMPLER_FILTER_AUTO,
+      .addressModeU = RG_SAMPLER_ADDRESS_MODE_REPEAT,
+      .addressModeV = RG_SAMPLER_ADDRESS_MODE_REPEAT,
+   };
+   fn(&info);
+}
+
+void make_maps(MatJob &j);
+
 void run_job(MatJob &j)
+{
+   make_maps(j);
+   if (!j.glNormal) {
+      if (j.creviced.empty())
+         prepare_ahead(j.name, j.rgba, j.w, j.h);
+      else
+         prepare_ahead(j.name, j.creviced.data(), j.cw, j.ch);
+   }
+}
+
+void make_maps(MatJob &j)
 {
    if (!j.name[0])
       job_name(j);
@@ -1325,7 +1383,8 @@ const char *texture_name(RtTexture *t)
             // took ~30 ms here: the hitches as new textures came into view)
             const auto t0 = std::chrono::steady_clock::now();
             job_name(*j);
-            if (rtmat::maps_made(g_matDir, j->name, *c)) {
+            // (a few a frame: a crowd of them come into view at once is the threads')
+            if (g_frameTexSeconds < 0.004 && rtmat::maps_made(g_matDir, j->name, *c)) {
                j->state.store(1);
                run_job(*j);
                j->state.store(2);
@@ -1340,12 +1399,14 @@ const char *texture_name(RtTexture *t)
       }
       char plain[32];
       snprintf(plain, sizeof(plain), "dark.t%u", t->serial);
-      if (t->job && std::max(t->width, t->height) > 1024) {
+      if (t->job && std::max(t->width, t->height) > (model_texture(t->source) ? 256 : 1024)) {
          // a quick stand-in (every few texels) until its maps are made: a
          // big texture in full costs a hitch, and is soon given again.
          // (Only over 1024: at 256, a 512 texture's stand-in was half its
          // size -- an animated wall's frames, each new one shown blurred,
-         // one of them for as long as the threads were busy elsewhere.)
+         // one of them for as long as the threads were busy elsewhere.
+         // A model's from 256: those are given in crowds, 2 to 5 ms each in
+         // full, and its animated ones get no maps and never come here.)
          int sw = t->width, sh = t->height, step = 1;
          while (std::max(sw, sh) > 256) {
             sw = std::max(1, sw / 2);
@@ -4731,12 +4792,21 @@ bool Open(SDL_Window *window)
       return false;
    }
    g_active = true;
+   {
+      std::unique_lock<std::shared_mutex> open(g_prepareLock);
+      g_prepareOpen = true;
+   }
    fprintf(stderr, "RT: RTGL1 started (upscaling: %s)\n", upscale_name().c_str());
    return true;
 }
 
 void Close()
 {
+   {
+      // (the threads making its textures: done with it first)
+      std::unique_lock<std::shared_mutex> shut(g_prepareLock);
+      g_prepareOpen = false;
+   }
    if (g_active && rt.rgDestroyInstance)
       rt.rgDestroyInstance();
    rt = RgInterface{};
@@ -8136,6 +8206,23 @@ bool segment_blocked(const float a[3], const float b[3])
 extern "C" {
 
 int RenderRTActive(void) { return g_active ? 1 : 0; }
+
+// A test script's setting ("key=value", as in the settings file; "trace=N":
+// the library's tracing test N): for this run, not saved.
+void RenderRTTestSet(const char *setting)
+{
+   int test;
+   if (sscanf(setting, "trace=%d", &test) == 1) {
+      set_trace_test(test);
+      return;
+   }
+   std::string line = std::string(setting) + "\n";
+   if (FILE *f = fmemopen(line.data(), line.size(), "r")) {
+      int version = 2;
+      read_settings(f, version);
+      fclose(f);
+   }
+}
 int RenderRTLogDetail(void) { return g_active && rt_log_detail() ? 1 : 0; }
 
 // (with frame generation the limit is of the frames shown: half of them drawn)

@@ -1,0 +1,371 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Thief: textures made ahead by the game's threads
+
+rgThiefPrepareTexture(info), from any thread: the texture's maps found and
+decoded, its five Metal textures made and their uploads queued.
+rgProvideOriginalTexture of the same name then only puts them in the table.
+Done in Provide, on the frame's thread, it was 3 to 10 ms a texture: a
+mission's first seconds, its models' textures given as they came into view,
+ran at 2 to 5 frames a second, and loading waited seconds for the world's.
+---
+diff -ruN a/Source/Metal/MetalDevice.h b/Source/Metal/MetalDevice.h
+--- a/Source/Metal/MetalDevice.h	2026-12-26 17:53:46.286026851 +0100
++++ b/Source/Metal/MetalDevice.h	2026-12-26 17:53:46.341690887 +0100
+@@ -58,6 +58,8 @@
+     void UploadLight( const RgLightInfo* pInfo );
+ 
+     void ProvideOriginalTexture( const RgOriginalTextureInfo* pInfo );
++    // Thief RT (0036): rgThiefPrepareTexture (any thread)
++    void ThiefPrepareTexture( const RgOriginalTextureInfo* pInfo );
+     void ProvideOriginalCubemapTexture( const RgOriginalCubemapInfo* pInfo );
+     void MarkOriginalTextureAsDeleted( const char* pTextureName );
+ 
+diff -ruN a/Source/Metal/MetalDevice.mm b/Source/Metal/MetalDevice.mm
+--- a/Source/Metal/MetalDevice.mm	2026-12-26 17:53:46.286270728 +0100
++++ b/Source/Metal/MetalDevice.mm	2026-12-26 17:53:46.342989301 +0100
+@@ -3779,6 +3779,14 @@
+     impl->sceneManager->OnOriginalTextureProvided( pInfo->pTextureName );
+ }
+ 
++void RTGL1::MetalDevice::ThiefPrepareTexture( const RgOriginalTextureInfo* pInfo )
++{
++    if( pInfo )
++    {
++        impl->textures->PrepareAhead( *pInfo );
++    }
++}
++
+ void RTGL1::MetalDevice::ProvideOriginalCubemapTexture( const RgOriginalCubemapInfo* pInfo )
+ {
+     NotImplementedYet( "ProvideOriginalCubemapTexture" );
+diff -ruN a/Source/Metal/MetalTextureManager.h b/Source/Metal/MetalTextureManager.h
+--- a/Source/Metal/MetalTextureManager.h	2026-12-26 17:53:46.285567367 +0100
++++ b/Source/Metal/MetalTextureManager.h	2026-12-26 17:53:46.339797353 +0100
+@@ -37,6 +37,8 @@
+ #include <filesystem>
+ #include <memory>
+ #include <span>
++#include <atomic>
++#include <mutex>
+ #include <string>
+ #include <vector>
+ 
+@@ -73,6 +75,10 @@
+ 
+     // TextureManager::TryCreateMaterial
+     void Provide( const RgOriginalTextureInfo& info );
++    // Thief RT (0036): the same texture's five Metal textures made ahead -- its files found and
++    // decoded, its uploads queued -- on any thread; Provide then only puts them in the table.
++    // (Not taken within a minute of frames, they are let go)
++    void PrepareAhead( const RgOriginalTextureInfo& info );
+     // TextureManager::TryDestroyMaterial
+     void MarkAsDeleted( const char* pTextureName );
+ 
+@@ -141,6 +147,15 @@
+ 
+     id< MTLSamplerState > GetSampler( SamplerManager::Handle handle );
+ 
++    // the Metal texture of an image, its upload queued (any thread); nil if it can't be
++    id< MTLTexture > MakeTexture( const std::optional< ImageLoader::ResultInfo >& info,
++                                  bool                                            useMipmaps,
++                                  const char*                                     debugName,
++                                  std::optional< RgTextureSwizzling >             swizzling,
++                                  const std::filesystem::path&                    filepath,
++                                  bool                                            profiled ) const;
++    // a made texture put in the table
++    uint32_t InsertTexture( id< MTLTexture > texture, SamplerManager::Handle sampler, const char* debugName );
+     // TextureManager::PrepareTexture
+     uint32_t PrepareTexture( const std::optional< ImageLoader::ResultInfo >& info,
+                              SamplerManager::Handle                          sampler,
+@@ -187,7 +202,7 @@
+     // MTLResidencySet with all the textures, added to the queue; nil if unavailable
+     id                                residencySet{ nil };
+     mutable bool                      residencyDirty{ true };
+-    uint64_t                          frameCounter{ 0 };
++    std::atomic< uint64_t >           frameCounter{ 0 };
+     struct Fresh
+     {
+         id< MTLResource > texture;
+@@ -203,6 +218,15 @@
+     rgl::string_map< ImportedType >                        importedMaterials;
+     rgl::unordered_map< uint32_t, id< MTLSamplerState > > samplers;
+ 
++    // Thief RT (0036): made ahead by other threads, not provided yet
++    struct Ahead
++    {
++        id< MTLTexture > textures[ TEXTURES_PER_MATERIAL_COUNT ];
++        uint64_t         frame;
++    };
++    std::mutex              aheadLock;
++    rgl::string_map< Ahead > ahead;
++
+     uint32_t waterNormalTextureIndex{ EMPTY_TEXTURE_INDEX };
+     uint32_t dirtMaskTextureIndex{ EMPTY_TEXTURE_INDEX };
+     uint32_t sceneBuildingTextureIndex{ EMPTY_TEXTURE_INDEX };
+diff -ruN a/Source/Metal/MetalTextureManager.mm b/Source/Metal/MetalTextureManager.mm
+--- a/Source/Metal/MetalTextureManager.mm	2026-12-26 17:53:46.285940956 +0100
++++ b/Source/Metal/MetalTextureManager.mm	2026-12-26 17:57:48.689721853 +0100
+@@ -381,9 +381,19 @@
+                                                     std::optional< RgTextureSwizzling >             swizzling,
+                                                     const std::filesystem::path&                    filepath )
+ {
++    return InsertTexture( MakeTexture( info, useMipmaps, debugName, swizzling, filepath, true ), sampler, debugName );
++}
++
++id< MTLTexture > RTGL1::MetalTextureManager::MakeTexture( const std::optional< ImageLoader::ResultInfo >& info,
++                                                         bool                                            useMipmaps,
++                                                         const char*                                     debugName,
++                                                         std::optional< RgTextureSwizzling >             swizzling,
++                                                         const std::filesystem::path&                    filepath,
++                                                         bool                                            profiled ) const
++{
+     if( !info )
+     {
+-        return EMPTY_TEXTURE_INDEX;
++        return nil;
+     }
+     if( info->baseSize.width == 0 || info->baseSize.height == 0 || !info->pData || info->levelCount == 0 )
+     {
+@@ -391,7 +401,7 @@
+                         info->baseSize.width,
+                         info->baseSize.height,
+                         Utils::SafeCstr( debugName ) );
+-        return EMPTY_TEXTURE_INDEX;
++        return nil;
+     }
+ 
+     const MetalFormat format = ToMetalFormat( info->format );
+@@ -401,7 +411,7 @@
+                         int( info->format ),
+                         Utils::SafeCstr( debugName ),
+                         filepath.string() );
+-        return EMPTY_TEXTURE_INDEX;
++        return nil;
+     }
+ 
+     // SHIPPING_HACK begin: dont make mipmaps for voxel models
+@@ -449,17 +459,10 @@
+     if( !texture )
+     {
+         debug::Warning( "Failed to create a Metal texture for {}", Utils::SafeCstr( debugName ) );
+-        return EMPTY_TEXTURE_INDEX;
++        return nil;
+     }
+     texture.label = [NSString stringWithUTF8String:Utils::SafeCstr( debugName )];
+ 
+-    const uint32_t slot = AllocSlot();
+-    if( slot == UINT32_MAX )
+-    {
+-        debug::Warning( "Reached texture limit: {}, while uploading {}", MaxTextureCount, Utils::SafeCstr( debugName ) );
+-        return EMPTY_TEXTURE_INDEX;
+-    }
+-
+     const uint32_t levelsToCopy = generateMipmaps ? 1 : levelCount;
+ 
+     id< MTLBuffer > staging = [device newBufferWithBytes:info->pData
+@@ -468,7 +471,8 @@
+ 
+     // the same queue as the frames, so the upload finishes before a frame that samples it
+     id< MTLCommandBuffer >      cmd  = [queue commandBuffer];
+-    id< MTLBlitCommandEncoder > blit = MetalProfiler::Blit( cmd );
++    // (the profiler's counters are the frame thread's)
++    id< MTLBlitCommandEncoder > blit = profiled ? MetalProfiler::Blit( cmd ) : [cmd blitCommandEncoder];
+     for( uint32_t level = 0; level < levelsToCopy; level++ )
+     {
+         const uint32_t   w           = std::max( 1u, width >> level );
+@@ -501,6 +505,28 @@
+     [blit endEncoding];
+     [cmd commit];
+ 
++    if( info->isPregenerated )
++    {
++        debug::Verbose( "Texture file: {}", filepath.string() );
++    }
++    return texture;
++}
++
++uint32_t RTGL1::MetalTextureManager::InsertTexture( id< MTLTexture >       texture,
++                                                   SamplerManager::Handle sampler,
++                                                   const char*            debugName )
++{
++    if( !texture )
++    {
++        return EMPTY_TEXTURE_INDEX;
++    }
++    const uint32_t slot = AllocSlot();
++    if( slot == UINT32_MAX )
++    {
++        debug::Warning( "Reached texture limit: {}, while uploading {}", MaxTextureCount, Utils::SafeCstr( debugName ) );
++        return EMPTY_TEXTURE_INDEX;
++    }
++
+     if( residencySet )
+     {
+         fresh.push_back( { texture, frameCounter } );
+@@ -511,12 +537,66 @@
+         .sampler = sampler,
+     };
+     WriteTableEntry( slot );
++    return slot;
++}
+ 
+-    if( info->isPregenerated )
++void RTGL1::MetalTextureManager::PrepareAhead( const RgOriginalTextureInfo& info )
++{
++    if( info.sType != RG_STRUCTURE_TYPE_ORIGINAL_TEXTURE_INFO || Utils::IsCstrEmpty( info.pTextureName ) || !info.pPixels )
+     {
+-        debug::Verbose( "Texture file: {}", filepath.string() );
++        return;
+     }
+-    return slot;
++    {
++        std::lock_guard< std::mutex > hold( aheadLock );
++        if( ahead.contains( info.pTextureName ) )
++        {
++            return;
++        }
++    }
++
++    Ahead made{};
++    @autoreleasepool
++    {
++        const auto* details = pnext::find< RgOriginalTextureDetailsEXT >( &info );
++
++        // (loaders of its own: the manager's keep what they loaded in a list)
++        ImageLoader    ktx{};
++        ImageLoaderDev raw{};
++        auto loader = [ & ]() -> TextureOverrides::Loader {
++            if( isdevmode )
++            {
++                return std::tuple{ &raw, &ktx };
++            }
++            return std::tuple{ &ktx };
++        };
++        // (as Provide's)
++        const VkFormat formats[] = {
++            GetFormat( details, VK_FORMAT_R8G8B8A8_SRGB ), VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
++            VK_FORMAT_R8G8B8A8_SRGB,                       VK_FORMAT_R8_UNORM,
++        };
++        static_assert( std::size( formats ) == TEXTURES_PER_MATERIAL_COUNT );
++        for( uint32_t i = 0; i < TEXTURES_PER_MATERIAL_COUNT; i++ )
++        {
++            TextureOverrides ovrd{ ovrdFolder,
++                                   info.pTextureName,
++                                   Postfixes[ i ],
++                                   i == 0 ? info.pPixels : nullptr,
++                                   i == 0 ? info.size : RgExtent2D{},
++                                   formats[ i ],
++                                   loader() };
++            made.textures[ i ] = MakeTexture(
++                ovrd.result,
++                true,
++                ovrd.debugname,
++                i == TEXTURE_OCCLUSION_ROUGHNESS_METALLIC_INDEX ? std::optional{ pbrSwizzling } : std::nullopt,
++                ovrd.path,
++                false );
++        }
++    }
++    made.frame = frameCounter;
++
++    std::lock_guard< std::mutex > hold( aheadLock );
++    ahead.insert_or_assign( std::string( info.pTextureName ), made );
+ }
+ 
+ void RTGL1::MetalTextureManager::MakeMaterial( std::string_view                                 materialName,
+@@ -576,13 +656,56 @@
+ 
+     const auto* details = pnext::find< RgOriginalTextureDetailsEXT >( &info );
+ 
++    // Thief RT (0036): made ahead by another thread: only put in the table
++    {
++        Ahead made{};
++        bool  is = false;
++        {
++            std::lock_guard< std::mutex > hold( aheadLock );
++            if( auto found = ahead.find( info.pTextureName ); found != ahead.end() )
++            {
++                made = found->second;
++                ahead.erase( found );
++                is = true;
++            }
++        }
++        if( is )
++        {
++            MaterialTextures mtextures = {};
++            for( uint32_t i = 0; i < TEXTURES_PER_MATERIAL_COUNT; i++ )
++            {
++                const bool linear = i == TEXTURE_HEIGHT_INDEX || ( i == TEXTURE_NORMAL_INDEX && forceNormalMapFilterLinear );
++                mtextures.indices[ i ] =
++                    InsertTexture( made.textures[ i ],
++                                   SamplerManager::Handle{ linear ? RG_SAMPLER_FILTER_LINEAR : info.filter,
++                                                           info.addressModeU,
++                                                           info.addressModeV },
++                                   info.pTextureName );
++            }
++            TryDestroyMaterial( info.pTextureName );
++            materials.emplace( std::string( info.pTextureName ), Material{ .textures = mtextures } );
++            materialsGeneration++;
++            return;
++        }
++    }
++
++    // Thief RT (0036): the game's plain textures (dark.t<n>) have no files: none looked for
++    const bool plain = std::string_view{ info.pTextureName }.starts_with( "dark.t" );
++    auto loaders = [ & ]() -> TextureOverrides::Loader {
++        if( plain )
++        {
++            return std::tuple{ static_cast< ImageLoader* >( nullptr ) };
++        }
++        return OnlyKTX2LoaderIfNonDevMode();
++    };
++
+     // clang-format off
+     TextureOverrides ovrd[] = {
+-        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 0 ], info.pPixels, info.size, GetFormat( details, VK_FORMAT_R8G8B8A8_SRGB ), OnlyKTX2LoaderIfNonDevMode() },
+-        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 1 ], nullptr, {}, VK_FORMAT_R8G8B8A8_UNORM, OnlyKTX2LoaderIfNonDevMode() },
+-        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 2 ], nullptr, {}, VK_FORMAT_R8G8B8A8_UNORM, OnlyKTX2LoaderIfNonDevMode() },
+-        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 3 ], nullptr, {}, VK_FORMAT_R8G8B8A8_SRGB, OnlyKTX2LoaderIfNonDevMode() },
+-        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 4 ], nullptr, {}, VK_FORMAT_R8_UNORM, OnlyKTX2LoaderIfNonDevMode() },
++        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 0 ], info.pPixels, info.size, GetFormat( details, VK_FORMAT_R8G8B8A8_SRGB ), loaders() },
++        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 1 ], nullptr, {}, VK_FORMAT_R8G8B8A8_UNORM, loaders() },
++        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 2 ], nullptr, {}, VK_FORMAT_R8G8B8A8_UNORM, loaders() },
++        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 3 ], nullptr, {}, VK_FORMAT_R8G8B8A8_SRGB, loaders() },
++        TextureOverrides{ ovrdFolder, info.pTextureName, Postfixes[ 4 ], nullptr, {}, VK_FORMAT_R8_UNORM, loaders() },
+     };
+     static_assert( std::size( ovrd ) == TEXTURES_PER_MATERIAL_COUNT );
+     // clang-format on
+@@ -771,6 +894,11 @@
+     frameCounter++;
+     // the uploads are in command buffers before the frame's, a few frames are enough
+     std::erase_if( fresh, [ this ]( const Fresh& f ) { return f.frame + MAX_FRAMES_IN_FLIGHT + 2 < frameCounter; } );
++    if( frameCounter % 600 == 0 )
++    {
++        std::lock_guard< std::mutex > hold( aheadLock );
++        std::erase_if( ahead, [ this ]( const auto& kv ) { return kv.second.frame + 3600 < frameCounter; } );
++    }
+ 
+     for( auto& p : pendingDeletes )
+     {
+diff -ruN a/Source/RTGL1.cpp b/Source/RTGL1.cpp
+--- a/Source/RTGL1.cpp	2026-12-26 17:53:46.285348661 +0100
++++ b/Source/RTGL1.cpp	2026-12-26 17:54:09.652292851 +0100
+@@ -344,6 +344,19 @@
+ }
+ #endif
+ 
++#ifdef RG_USE_METAL
++// Thief RT (patch 0036): a texture's files decoded and its uploads queued ahead, on any thread (not
++// while the instance is made or destroyed); rgProvideOriginalTexture of the same name then takes
++// what was made here, and is quick
++__attribute__( ( visibility( "default" ) ) ) void rgThiefPrepareTexture( const RgOriginalTextureInfo* pInfo )
++{
++    if( auto d = TryGetDevice() )
++    {
++        d->ThiefPrepareTexture( pInfo );
++    }
++}
++#endif
++
+ RGAPI RgResult RGCONV RGAPI_CALL rgCreateInstance( const RgInstanceCreateInfo* pInfo,
+                                                    RgInterface*                pInterface )
+ {
