@@ -64,6 +64,11 @@ struct sGoal
    int state = 0;
 };
 std::vector<sGoal> g_goals;
+struct sStat
+{
+   int value = 0;
+};
+std::vector<sStat> g_stats(32);   // (never fewer than the page reads)
 Rml::String g_goalTitle;
 int g_goalDifficulty = 0;
 bool g_goalComplete = false;
@@ -735,6 +740,15 @@ void ThiefSetGoals(const char *title, int difficulty, int complete, int count, c
       g_goalsModel.DirtyAllVariables();
 }
 
+void ThiefSetStats(int count, const int *values)
+{
+   g_stats.assign(size_t(count > 32 ? count : 32), sStat());
+   for (int i = 0; i < count; ++i)
+      g_stats[i].value = values[i];
+   if (g_goalsModel)
+      g_goalsModel.DirtyAllVariables();
+}
+
 // ---- the loading screen and the shop ----------------------------------------
 
 struct sShopItem
@@ -905,6 +919,10 @@ void ThiefModelsInit()
          s.RegisterMember("state", &sGoal::state);
       }
       c.RegisterArray<std::vector<sGoal>>();
+      if (auto s = c.RegisterStruct<sStat>())
+         s.RegisterMember("value", &sStat::value);
+      c.RegisterArray<std::vector<sStat>>();
+      c.Bind("stats", &g_stats);
       c.Bind("objectives", &g_goals);
       c.Bind("title", &g_goalTitle);
       c.Bind("difficulty", &g_goalDifficulty);

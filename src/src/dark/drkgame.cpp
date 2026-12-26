@@ -484,6 +484,13 @@ static void win_mission()
   UnwindToMissionLoop();
 }
 
+// (to test what comes after: death as in play, by way of the damage model)
+static void die()
+{
+  AutoAppIPtr(DamageModel);
+  pDamageModel->SlayObject(PlayerObject(),OBJ_NULL,NULL);
+}
+
 #ifdef THIEF2_GAME
 
 struct sConsoleMission
@@ -1795,6 +1802,7 @@ static Command drk_ui_keys[] =
    { "toggle_overlay",  FUNC_INT, drkgame_OverlayToggle, "takes which to toggle" },
    { "dark_version",  FUNC_VOID, do_version, "Display version in game mode." },
    { "win_mission", FUNC_VOID, win_mission, "Win the mission", HK_GAME_MODE },
+   { "die", FUNC_VOID, die, "Kill the player", HK_GAME_MODE },
 };
 
 #ifndef SHIP

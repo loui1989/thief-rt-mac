@@ -62,6 +62,9 @@
 #include <ai.h>
 #include <aialert.h>
 #include <aiaware.h>
+#ifdef THIEF
+#include <drkstats.h>
+#endif
 #include <aiapi.h>
 #include <aiapiabl.h>
 #include <aiapiact.h>
@@ -1394,6 +1397,11 @@ void cAI::UpdateAlertness()
       if (!pState->bDidHighAlert)
       {
          pState->bDidHighAlert = TRUE;
+#ifdef THIEF
+         // (the stats after a mission: "Detected")
+         if (AIGetTeam(GetID()) != AIGetTeam(PlayerObject()))
+            DarkStatIntSet("DrAchDetected", 1);
+#endif
          NotifyHighAlert(source, previous, pAlertness->level, pAlertness);
       }
    }

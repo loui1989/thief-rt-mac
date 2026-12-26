@@ -697,6 +697,9 @@ static cDebrief* gpDebrief = NULL;
 
 void SwitchToDebriefMode(BOOL push) 
 {
+   // (the Remastered's own: the objectives, the stats, load or save, on)
+   if (DarkKexUIShow("post_debrief.rml", push))
+      return;
    if (!gpDebrief)
       gpDebrief = new cDebrief; 
 

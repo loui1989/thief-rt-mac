@@ -308,7 +308,34 @@ int thief_refresh_objectives(lua_State*)
       f.push_back(fictions[i].c_str());
    }
    const std::string title = mission_title(current_mission());
-   kexui::ThiefSetGoals(title.c_str(), diff, 0, int(states.size()), d.data(), f.data(), states.data());
+   // (complete: the pages after a mission, "Continue" and "Save Game" for one
+   // done, "Restart" and "Load Game" for one failed)
+   kexui::ThiefSetGoals(title.c_str(), diff, pQuestData->Get(MISSION_COMPLETE_VAR), int(states.size()), d.data(),
+                        f.data(), states.data());
+   return 0;
+}
+
+// The stats of the mission just over (post_stats.rml): the page names the
+// quest variables it wants, in the order it shows them.
+std::vector<int> g_stats;
+
+int thief_clear_stats(lua_State*)
+{
+   g_stats.clear();
+   return 0;
+}
+
+int thief_push_stat(lua_State* l)
+{
+   const char* name = luaL_checkstring(l, 1);
+   AutoAppIPtr(QuestData);
+   g_stats.push_back(pQuestData->Exists(name) ? pQuestData->Get(name) : 0);
+   return 0;
+}
+
+int thief_refresh_stats(lua_State*)
+{
+   kexui::ThiefSetStats(int(g_stats.size()), g_stats.data());
    return 0;
 }
 
@@ -1580,6 +1607,9 @@ void register_functions()
    kexui::Register("thief", "restart_diff", thief_restart_diff);
    kexui::Register("thief", "end_game", thief_end_game);
    kexui::Register("thief", "refresh_objectives", thief_refresh_objectives);
+   kexui::Register("thief", "clear_stats", thief_clear_stats);
+   kexui::Register("thief", "push_stat", thief_push_stat);
+   kexui::Register("thief", "refresh_stats", thief_refresh_stats);
    kexui::Register("thief", "refresh_save_slots", thief_refresh_save_slots);
    kexui::Register("thief", "save_game", thief_save_game);
    kexui::Register("thief", "load_game", thief_load_game);

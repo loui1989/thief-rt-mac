@@ -165,6 +165,8 @@ int ThiefSelectedSlot();
 // needed, 3 failed.
 void ThiefSetGoals(const char *title, int difficulty, int complete, int count, const char *const *descs,
                    const char *const *fictions, const int *states);
+// The mission's stats (thief_goals' stats[n].value), in the page's order.
+void ThiefSetStats(int count, const int *values);
 
 // The loading screen (thief_loading): waiting for "Continue" (the difficulty
 // still to choose), a saved game's, the mission without a shop or briefing.
