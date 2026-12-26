@@ -820,6 +820,7 @@ std::vector<uint8_t> *illum_image(const std::string &path, int &w, int &h)
 double g_frameTexSeconds = 0;
 int g_frameRestyles = 0;   // textures given again this frame for a changed setting
 int g_frameTexGiven = 0, g_frameMapsInline = 0;
+std::string g_frameTexNames;   // the first of them
 
 constexpr int kAlbedoMax = 1024;
 
@@ -1142,6 +1143,8 @@ bool provide_texture(RtTexture *t, const char *name, const uint8_t *pixels, int 
    };
    t->provided = rt.rgProvideOriginalTexture(&info) == RG_RESULT_SUCCESS;
    ++g_frameTexGiven;
+   if (g_cfg.perfLog && g_frameTexNames.size() < 400)   // (for a slow frame's line)
+      g_frameTexNames += " " + std::string(t->name) + "<" + t->source + ">";
    if (t->provided)
       g_nameRefs[t->name] = 1;
    return t->provided;
@@ -6294,6 +6297,8 @@ void perf_frame(double t)
          fprintf(f, "  slow frame at %.1f s: %.0f ms; images read %.1f ms; ray tracer's textures: %d given, %d mapped at once, %.1f ms; clients:",
                  t - g_perf.start, frameMs, g_ResImageReadSeconds * 1000.0, g_frameTexGiven, g_frameMapsInline,
                  g_frameTexSeconds * 1000.0);
+         if (g_frameTexGiven > 0 && g_frameTexGiven < 200)
+            fprintf(f, " (textures%s)", g_frameTexNames.c_str());
          std::sort(g_frameClients.begin(), g_frameClients.end(),
                    [](const auto &a, const auto &b) { return a.second > b.second; });
          for (size_t i = 0; i < g_frameClients.size() && i < 4; ++i)
@@ -6319,6 +6324,7 @@ void perf_frame(double t)
    g_frameTexSeconds = 0;
    g_frameRestyles = 0;
    g_frameTexGiven = g_frameMapsInline = 0;
+   g_frameTexNames.clear();
    g_perf.wait += delta(g_ui.waitSum, g_perf.lastWait);
    g_perf.draw += delta(g_ui.drawSum, g_perf.lastDraw);
    g_perf.capture += delta(g_ui.captureSum, g_perf.lastCapture);
