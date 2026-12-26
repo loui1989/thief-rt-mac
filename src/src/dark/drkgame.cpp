@@ -1235,7 +1235,10 @@ void MantleSurveyTick(void)
       for (size_t i = s_n; i > 1; --i)
       {
          seed = seed * 1103515245u + 12345u;
-         std::swap(s_sites[i - 1], s_sites[(seed >> 8) % i]);
+         const size_t j = (seed >> 8) % i;
+         const Site s = s_sites[i - 1];
+         s_sites[i - 1] = s_sites[j];
+         s_sites[j] = s;
       }
       fprintf(stderr, "Survey: %d ledges found\n", (int)s_n);
       // (DARK_TEST_SITES=7,54,60: only those of them)
