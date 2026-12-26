@@ -8243,7 +8243,9 @@ void RenderRTTestSet(const char *setting)
       return;
    }
    std::string line = std::string(setting) + "\n";
-   if (FILE *f = fmemopen(line.data(), line.size(), "r")) {
+   if (FILE *f = tmpfile()) {   // (no fmemopen on Windows)
+      fputs(line.c_str(), f);
+      rewind(f);
       int version = 2;
       read_settings(f, version);
       fclose(f);
