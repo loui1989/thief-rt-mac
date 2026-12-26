@@ -1269,6 +1269,35 @@ static ulong hd_compact_normal(const mxs_vector *n)
    return ((ulong)(x & 0x3FF) << 22) | ((ulong)(y & 0x3FF) << 12) | ((ulong)(z & 0x3FF) << 2);
 }
 
+static BOOL mm_hd_no_held = FALSE;
+
+void mm_hd_hide_held(BOOL hide)
+{
+   mm_hd_no_held = hide;
+}
+
+// (a humanoid's wrists: its joints 14 and 15. Its hands are of its body's
+// material, with the rest of it.)
+static BOOL mm_hd_held(const mms_hd *hd, ulong first, ulong count)
+{
+   int wrist = -1, k;
+   ulong i;
+   for (i = first; i < first + count; ++i)
+   {
+      const uchar *rec = hd->verts + hd->idx[i] * HD_VERT_SIZE;
+      for (k = 0; k < 4; ++k)
+      {
+         const int joint = rec[32 + k];
+         if (!rec[36 + k])
+            continue;
+         if ((joint != 14 && joint != 15) || (wrist >= 0 && joint != wrist))
+            return FALSE;
+         wrist = joint;
+      }
+   }
+   return wrist >= 0;
+}
+
 static void mm_hd_render(const mms_hd *hd)
 {
    mxs_trans joints[256];
@@ -1369,6 +1398,8 @@ static void mm_hd_render(const mms_hd *hd)
       const ulong count = rd32(hd->mats + j * HD_MAT_SIZE + 52);
       r3s_texture texture;
       if (!count || !mm_hd_current_handles || !mm_hd_current_handles[j])
+         continue;
+      if (mm_hd_no_held && mm_hd_held(hd, first, count))
          continue;
       texture = mm_resolve_texture(mm_hd_current_handles[j]);
       r3_set_polygon_context(gouraud | R3_PL_POLYGON | mmd_tmap_mode);

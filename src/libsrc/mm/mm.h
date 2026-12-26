@@ -108,6 +108,9 @@ EXTERN int mm_hd_shape_named(const mms_hd *hd, const char *name);
 // handles: a texture handle (mm_register_texture) for each material; weights:
 // each shape's, or NULL
 EXTERN void mm_hd_set_current(const mms_hd *hd, const ulong *handles, const float *weights);
+// the HD meshes drawn without what they hold, while on: the materials (a
+// sword's, a bow's) all of whose vertices hang from one wrist
+EXTERN void mm_hd_hide_held(BOOL hide);
 
 // flags to be passed to mm_render_model()
 #define MMF_XFORM_STRETCHY_UNWEIGHTED  1

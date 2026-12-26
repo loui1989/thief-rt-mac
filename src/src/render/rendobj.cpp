@@ -3408,10 +3408,14 @@ extern "C" void RenderRTGameDrawExtraObjects(void)
          {
             body_weapon_verts(m);
             g_BodyPrevBlock = mm_set_block_render_cback(body_pgon_block);
+            mm_hd_hide_held(TRUE);   // (Nightdive's HD thief is drawn another way)
          }
          rendobj_core_render_object(body, OBJ_NO_SPLIT, idx, NULL, ptmf->render, ptmf);
          if (filter)
+         {
             mm_set_block_render_cback(g_BodyPrevBlock);
+            mm_hd_hide_held(FALSE);
+         }
       }
       // and his blackjack, in its hand
       const ObjID item = PlayerBodyHeldItem();
