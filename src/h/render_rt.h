@@ -81,6 +81,11 @@ int RenderRTObjectReuse(uint32_t obj);
 // Nonzero if an object that was not drawn this frame should be drawn for the
 // ray tracer: it is not kept from an earlier frame, or it has moved since.
 int RenderRTObjectWanted(uint32_t obj);
+// Nonzero while a new world's first scene is drawn (its textures not all given yet).
+int RenderRTFirstScene(void);
+// 1: the models drawn from here on are drawn for their textures alone, made by
+// other threads; 0: done, and all of those textures ready (waits for them).
+void RenderRTTexturePass(int begin);
 // Implemented by the game: nonzero, with its position and facing, if the
 // object still exists in the world (not destroyed, picked up or contained).
 int RenderRTGameObjectPose(uint32_t obj, float pose[6]);

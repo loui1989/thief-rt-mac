@@ -8,6 +8,7 @@
 // Render an object
 #include <vector>   // (first: the headers below declare C linkage)
 #include <algorithm>
+#include <chrono>
 #include <set>
 #include <objarray.h>
 
@@ -3341,9 +3342,33 @@ extern "C" void RenderRTGameDrawExtraObjects(void)
       }
    }
    RenderRTPrepMark(5);
+   // A mission's first frame, the loading page still up: all of them, drawn
+   // once for their textures alone -- the threads make their maps meanwhile,
+   // and are waited for -- and then in earnest. Found a few a frame as the
+   // game went, with their textures, they were a mission's first seconds at a
+   // few frames a second.
+   const bool first = RenderRTFirstScene() != 0;
+   if (first)
+   {
+      budget = 100000;
+      RenderRTTexturePass(1);
+      for (ObjID obj : s_near)
+         if (obj != player && ObjectExists(obj) && ObjHasRefs(obj) && ObjRenderType(obj) != kRenderNotAtAll)
+         {
+            Position *pos = ObjPosGet(obj);
+            int idx;
+            model_funcs *ptmf = pos && mx_dist2_vec(&pos->loc.vec, &portal_camera_loc) <= kRadius * kRadius
+                                   ? rendobj_get_model_funcs(obj, &idx) : NULL;
+            if (ptmf && ptmf->render)
+               rendobj_core_render_object(obj, OBJ_NO_SPLIT, idx, NULL, ptmf->render, ptmf);
+         }
+      RenderRTTexturePass(0);
+   }
+   // (and otherwise a few a frame, for no more than about 4 ms)
+   const auto began = std::chrono::steady_clock::now();
    for (ObjID obj : s_near)
    {
-      if (budget <= 0)
+      if (budget <= 0 || (!first && budget < 22 && std::chrono::steady_clock::now() - began > std::chrono::milliseconds(4)))
          break;
       if (obj == player || !ObjectExists(obj) || !ObjHasRefs(obj))
          continue;

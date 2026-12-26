@@ -211,6 +211,7 @@ struct Settings {
    bool fogLit = true;        // the mission's fog lit by the lamps in it, or flat as the game's (smooth, no glow)
    int fogQuality = 1;        // the lit fog's light samples a frame: 1 normal (3), 2 high (5), 3 highest (7)
    float lightSoft = 1.0f;    // a strong lamp's light is a bigger source: no white spot on the wall next to it (0 off)  // a torch's body casts shadows (only its cup lets the flame's light out)
+   bool endsAway = true;      // captured models made ready by other threads (EndPool)
    bool steadyFaces = true;   // models' faces seen or shadow-only by a fixed rule, not by the view
    bool reuseModels = true;   // a model unchanged a while: the game does not draw it again (RenderRTObjectReuse)
    bool lightFix = true;      // lights moved out of the walls they sit in
@@ -446,6 +447,7 @@ void read_settings(FILE *f, int &version)
       else if (k == "rt_detection") g_cfg.rtDetection = value != 0;
       else if (k == "bloom") g_cfg.bloom = value != 0;
       else if (k == "light_fade") g_cfg.lightFade = value != 0;
+      else if (k == "models_away") g_cfg.endsAway = value != 0;
       else if (k == "steady_faces") g_cfg.steadyFaces = value != 0;
       else if (k == "reuse_models") g_cfg.reuseModels = value != 0;
       else if (k == "torch_shadows") g_cfg.torchShadows = value != 0;
@@ -1164,6 +1166,7 @@ void adopt_job(RtTexture *t)
 }
 
 bool g_preloading = false;
+bool g_texturePass = false;   // (RenderRTTexturePass)
 const char *texture_name(RtTexture *t);
 
 // Lava: a lava texture -- Thief's lava is water with one (waterhw/l3in, l3out,
@@ -2166,6 +2169,7 @@ struct ThinStats {
 struct CaptureParts {
    double draws = 0, ends = 0, faces = 0, match = 0, world = 0, models = 0, lights = 0;
    double drawCalls = 0, fresh = 0;
+   double endsAway = 0, endsWait = 0, endsAwayModels = 0;   // made ready by other threads (EndPool), and waited for
    double hashes = 0;   // models' ends hashing what was drawn
    double reused = 0;   // models the game did not draw again: as they were (RenderRTObjectReuse)
    double halfRate = 0;   // of them, far moving ones given as last frame's (every other frame)
@@ -2188,6 +2192,12 @@ struct PartTimer {
    explicit PartTimer(double &a) : acc(a) {}
    ~PartTimer() { acc += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
 };
+
+// (on a thread making models ready -- EndPool -- the parts above are not its to
+// add to: a number of its own, dropped)
+thread_local bool t_endsAway = false;
+thread_local double t_awayPart = 0;
+inline double &main_part(double &part) { return t_endsAway ? t_awayPart : part; }
 
 struct CapturedPrim {
    std::vector<RgPrimitiveVertex> verts;
@@ -2263,6 +2273,8 @@ struct CachedObject {
    bool splitGiven = false; // last given split round a flame (c.split), not as c.prims
    bool fresh = false;      // captured anew this frame (not as it was)
    bool steadied = false;   // steady_faces done on this frame's capture
+   bool matched = false;    // match_previous too
+   bool pending = false;    // being made ready by another thread (EndPool): ends_wait before its prims are touched
    // a torch round its flame's light: its faces next to the flame let the
    // light out, the rest cast shadows (split: the near ones first)
    bool flameInside = false;
@@ -2434,9 +2446,9 @@ void compute_normals(CapturedPrim *prims, size_t count)
    // a map of lists made a heap allocation for every place of every moving
    // character every frame -- milliseconds a frame in a crowd. (The same
    // corners, summed in the same order: the same normals.)
-   static std::vector<float> faceN, unitN;               // per triangle: area-weighted, unit
-   static std::vector<std::pair<uint32_t, uint32_t>> corners;   // (prim, vertex)
-   static std::vector<std::pair<uint64_t, uint32_t>> places;    // (place, corner)
+   static thread_local std::vector<float> faceN, unitN;               // per triangle: area-weighted, unit
+   static thread_local std::vector<std::pair<uint32_t, uint32_t>> corners;   // (prim, vertex)
+   static thread_local std::vector<std::pair<uint64_t, uint32_t>> places;    // (place, corner)
    auto key = [](const float *p) {
       auto q = [](float x) { return uint64_t(uint32_t(int32_t(std::lround(x * 1024.0f))) & 0x1fffffu); };
       return q(p[0]) | (q(p[1]) << 21) | (q(p[2]) << 42);
@@ -2524,7 +2536,7 @@ namespace {
 
 void steady_faces(CachedObject &c, const float *pose = nullptr)
 {
-   PartTimer partTimer(g_capParts.faces);
+   PartTimer partTimer(main_part(g_capParts.faces));
    for (const CapturedPrim &p : c.prims)
       if (!(p.flags & RG_MESH_PRIMITIVE_SHADOW_ONLY) && !p.sprite) {
          // (one look a texture, kept: a texture with a glowing part and a
@@ -3171,7 +3183,7 @@ void match_faces(CapturedPrim &p, const CapturedPrim &q)
 
 void match_previous(CachedObject &c)
 {
-   PartTimer partTimer(g_capParts.match);
+   PartTimer partTimer(main_part(g_capParts.match));
    if (!c.prev.empty()) {
       // the same primitive as last frame: by texture and flags, in turn (as
       // object_prim_ids names them)
@@ -3306,8 +3318,11 @@ bool same_within(CachedObject &c, const std::vector<CapturedPrim> &cap)
    return true;
 }
 
+void ends_wait();   // (below: the models being made ready by other threads, done)
+
 void upload_objects()
 {
+   ends_wait();
    g_cachedDrawn = 0;
    g_perfModels = g_perfPrims = 0;
    g_perfTris = 0;
@@ -3564,14 +3579,14 @@ void upload_objects()
          // (a model drawn in pieces: its faces made steady once it is all in)
          if (g_cfg.steadyFaces && !c.steadied)
             steady_faces(c);
-         if (g_cfg.steadyFaces)
+         if (g_cfg.steadyFaces && !c.matched)
             match_previous(c);
          {
             ObjCost &k = g_objCost[obj];
             k.secs += std::chrono::duration<double>(std::chrono::steady_clock::now() - tf).count();
             ++k.fresh;
          }
-         c.fresh = c.steadied = false;
+         c.fresh = c.steadied = c.matched = false;
          c.splitValid = false;
       }
       // (testing: DARK_TEST_WATCH=id -- that model as it is given, frame by
@@ -6392,6 +6407,9 @@ void perf_frame(double t)
                  "of these, faces made steady %.2f, matched to last frame %.2f (%.0f models captured anew; %.1f taken as unchanged to within 2 mm; %.0f not drawn again, as they were, %.0f of them far moving ones every other frame)\n",
               cp.draws * ms, cp.drawCalls / n, cp.ends * ms, cp.lights * ms, cp.world * ms, cp.models * ms,
               cp.faces * ms, cp.match * ms, cp.fresh / n, cp.nearSame / n, cp.reused / n, cp.halfRate / n);
+      if (cp.endsAwayModels > 0)
+         fprintf(f, "  models made ready by other threads (ms per frame): %.2f of work, %.1f models; waited for them %.2f\n",
+                 cp.endsAway * ms, cp.endsAwayModels / n, cp.endsWait * ms);
       fprintf(f, "  more parts (ms per frame): inside the path tracer's library %.2f; models' ends hashing %.2f; "
                  "rt prep: world %.2f, lights found %.2f, their reach %.2f, objects' lights %.2f, models out of view %.2f "
                  "(finding them %.2f, drawing them %.2f: %.1f a frame, %.1f never captured and %.1f moved, %.1f not asked for, "
@@ -7514,6 +7532,7 @@ bool g_gemPosValid = false;
 
 void inspect_view()
 {
+   ends_wait();
    const RgFloat3D o3 = to_rt(g_camera.pos);
    const float o[3] = {o3.data[0], o3.data[1], o3.data[2]};
    float d[3] = {g_camera.fwd[0], g_camera.fwd[1], g_camera.fwd[2]};
@@ -8168,6 +8187,7 @@ bool segment_blocked(const float a[3], const float b[3])
    const float reach = std::max(0.0f, len - 0.12f);
    if (g_worldBvh.blocked(a, d, reach))
       return true;
+   ends_wait();
    float smn[3], smx[3];
    for (int k = 0; k < 3; ++k) {
       smn[k] = std::min(a[k], b[k]);
@@ -8822,6 +8842,7 @@ void RenderRTSceneBegin(const float pos[3], const float fwd[3], const float left
    start_frame();
    if (!g_frameStarted)
       return;
+   ends_wait();   // (a scene begun and never ended)
    memcpy(g_camera.pos, pos, sizeof(g_camera.pos));
    g_smokePuffs.clear();
    g_smokeKeptSprites = 0;
@@ -9478,8 +9499,10 @@ int RenderRTPlayerBodyWanted(uint32_t obj)
 {
    if (!g_inScene || !g_cfg.playerBody)
       return 0;
-   if (g_viewerObj && g_viewerObj != obj)
+   if (g_viewerObj && g_viewerObj != obj) {
+      ends_wait();
       g_objects.erase(g_viewerObj);
+   }
    g_viewerObj = obj;
    g_viewerFrame = g_frameNumber;
    return 1;
@@ -9489,11 +9512,48 @@ int RenderRTPlayerBodyItemWanted(uint32_t obj)
 {
    if (!g_inScene || !g_cfg.playerBody)
       return 0;
-   if (g_viewerItem && g_viewerItem != obj)
+   if (g_viewerItem && g_viewerItem != obj) {
+      ends_wait();
       g_objects.erase(g_viewerItem);
+   }
    g_viewerItem = obj;
    g_viewerItemFrame = g_frameNumber;
    return 1;
+}
+
+int RenderRTFirstScene(void) { return g_inScene && g_worldFresh && !g_freeze ? 1 : 0; }
+
+// (g_texturePass: the models drawn meanwhile are not kept, RenderRTObjectEnd)
+void RenderRTTexturePass(int begin)
+{
+   static std::chrono::steady_clock::time_point s_t0;
+   static size_t s_puffs = 0;
+   if (begin) {
+      s_puffs = g_smokePuffs.size();
+      s_t0 = std::chrono::steady_clock::now();
+      g_texturePass = true;
+      g_preloading = g_cfg.materials && !g_rtDir.empty();
+      return;
+   }
+   g_texturePass = g_preloading = false;
+   if (g_smokePuffs.size() > s_puffs)
+      g_smokePuffs.resize(s_puffs);
+   std::vector<RtTexture *> started;
+   for (RtTexture &t : g_textures)
+      if (t.job && !t.dirty)
+         started.push_back(&t);
+   const auto t1 = std::chrono::steady_clock::now();
+   for (RtTexture *t : started)
+      while (t->job && t->job->state.load() < 2) {
+         PlatformLoadProgress("textures");   // (the window answers meanwhile)
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+   for (RtTexture *t : started)
+      texture_name(t);
+   const auto t2 = std::chrono::steady_clock::now();
+   fprintf(stderr, "RT: the models round the start: drawn for their textures in %.2f s, %zu textures waited for %.2f s\n",
+           std::chrono::duration<double>(t1 - s_t0).count(), started.size(),
+           std::chrono::duration<double>(t2 - t1).count());
 }
 
 int RenderRTObjectWanted(uint32_t obj)
@@ -9695,6 +9755,8 @@ int RenderRTObjectReuse(uint32_t obj)
    if (it == g_objects.end())
       return 0;
    CachedObject &c = it->second;
+   if (c.pending)
+      ends_wait();
    // A model far off that moves or changes (a guard 40 m away, a chimney's
    // smoke): given as it was every other frame, drawn and captured on the
    // others -- each one captured, made ready and its ray-tracing structure
@@ -9971,6 +10033,179 @@ void poster_backs(std::vector<CapturedPrim> &prims)
                prims.end());
 }
 
+}   // extern "C" (for a moment)
+
+namespace {
+
+// The last of a captured model's making ready: its bounds, its faces made
+// steady and put in last frame's order, its normals, its place off the wall.
+// All of it the model's own, so it is done by any thread (EndPool).
+void make_ready(CachedObject &c)
+{
+   for (int k = 0; k < 3; ++k) {
+      c.bmin[k] = 1e30f;
+      c.bmax[k] = -1e30f;
+   }
+   for (const CapturedPrim &p : c.prims) {
+      if (p.sprite || (p.flags & RG_MESH_PRIMITIVE_TRANSLUCENT))
+         continue;   // particles and glows: not the model's body
+      for (const RgPrimitiveVertex &v : p.verts)
+         for (int k = 0; k < 3; ++k) {
+            c.bmin[k] = std::min(c.bmin[k], v.position[k]);
+            c.bmax[k] = std::max(c.bmax[k], v.position[k]);
+         }
+   }
+   // only for a model that holds still: sorting a moving one's faces anew
+   // each frame broke the match between its frames (its motion), so the
+   // denoiser smeared characters as they walked
+   bool hasSprites = false;
+   for (const CapturedPrim &p : c.prims)
+      hasSprites = hasSprites || p.sprite;
+   // (a moving one too, now: match_previous puts its faces back in last
+   // frame's order as it is given to the path tracer)
+   if (g_cfg.steadyFaces && c.whole && !c.steadied) {
+      steady_faces(c);
+      c.steadied = true;
+      if (c.unchanged >= 1 && !hasSprites)
+         c.settled = true;
+   }
+   const uint64_t shapeHash = hash_prims(c.prims);
+   // the normals are recomputed only when the shape changed
+   size_t total = 0;
+   for (const CapturedPrim &p : c.prims)
+      total += p.verts.size();
+   if (c.normals.size() == total && c.normalsHash == shapeHash) {
+      size_t i = 0;
+      for (CapturedPrim &p : c.prims)
+         for (RgPrimitiveVertex &v : p.verts)
+            v.normalPacked = c.normals[i++];
+   } else {
+      compute_normals(c.prims.data(), c.prims.size());
+      c.normals.clear();
+      for (const CapturedPrim &p : c.prims)
+         for (const RgPrimitiveVertex &v : p.verts)
+            c.normals.push_back(v.normalPacked);
+      c.normalsHash = shapeHash;
+   }
+   if (c.fresh && !c.wallApplied && c.whole && c.posed && g_cfg.wallOffset) {
+      wall_offset(c);
+      c.wallApplied = true;
+   }
+   if (c.fresh && c.steadied && g_cfg.steadyFaces) {
+      match_previous(c);
+      c.matched = true;
+   }
+}
+
+// Models made ready by other threads while the game draws the next ones, all
+// done before the models are given to the path tracer (ends_wait). A thief's
+// arms, his body double and a few characters in view -- HD ones of 5 to 17
+// thousand vertices, captured anew every frame they move -- were 5 to 8 ms of
+// every frame here, the most of what the game's thread did in the Tarnished
+// Mirror's first mission.
+struct EndJob {
+   uint32_t obj = 0;
+   CachedObject *c = nullptr;   // (stays put in g_objects)
+   double secs = 0;
+};
+struct EndPool {
+   std::mutex m;
+   std::condition_variable cv, done;
+   std::deque<EndJob *> queue;
+   std::vector<std::unique_ptr<EndJob>> jobs;   // this frame's (the game's thread's)
+   size_t left = 0;
+   bool started = false;
+
+   static void run(EndJob &j)
+   {
+      const bool was = t_endsAway;
+      t_endsAway = true;
+      const auto t0 = std::chrono::steady_clock::now();
+      make_ready(*j.c);
+      j.secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      t_endsAway = was;
+   }
+
+   void work()
+   {
+#if defined(__APPLE__)
+      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);   // (the frame waits for it)
+#endif
+      std::unique_lock<std::mutex> lock(m);
+      for (;;) {
+         cv.wait(lock, [this] { return !queue.empty(); });
+         EndJob *j = queue.front();
+         queue.pop_front();
+         lock.unlock();
+         run(*j);
+         lock.lock();
+         if (--left == 0)
+            done.notify_all();
+      }
+   }
+
+   void push(uint32_t obj, CachedObject &c)
+   {
+      if (!started) {
+         started = true;
+         // (left running to the end: the pool is never freed)
+         const unsigned cores = std::thread::hardware_concurrency();
+         const unsigned n = std::clamp(cores / 2, 1u, 4u);
+         for (unsigned i = 0; i < n; ++i)
+            std::thread([this] { work(); }).detach();
+      }
+      c.pending = true;
+      jobs.push_back(std::make_unique<EndJob>());
+      EndJob *j = jobs.back().get();
+      j->obj = obj;
+      j->c = &c;
+      {
+         std::lock_guard<std::mutex> lock(m);
+         queue.push_back(j);
+         ++left;
+      }
+      cv.notify_one();
+   }
+
+   void wait()
+   {
+      if (jobs.empty())
+         return;
+      const auto t0 = std::chrono::steady_clock::now();
+      {
+         std::unique_lock<std::mutex> lock(m);
+         while (!queue.empty()) {   // (a hand with what no thread has taken up yet)
+            EndJob *j = queue.back();
+            queue.pop_back();
+            lock.unlock();
+            run(*j);
+            lock.lock();
+            --left;
+         }
+         done.wait(lock, [this] { return left == 0; });
+      }
+      for (const auto &j : jobs) {
+         j->c->pending = false;
+         g_capParts.endsAway += j->secs;
+         g_capParts.endsAwayModels += 1;
+         g_objCost[j->obj].secs += j->secs;
+      }
+      jobs.clear();
+      g_capParts.endsWait += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+   }
+};
+EndPool &end_pool()
+{
+   static EndPool *s_pool = new EndPool;   // (never freed: its threads run on)
+   return *s_pool;
+}
+void ends_away(uint32_t obj, CachedObject &c) { end_pool().push(obj, c); }
+void ends_wait() { end_pool().wait(); }
+
+}   // namespace
+
+extern "C" {
+
 void RenderRTObjectEnd(void)
 {
    CaptureTimer timer;
@@ -9994,9 +10229,18 @@ void RenderRTObjectEnd(void)
       costScope.verts += p.verts.size();
    if (!obj || !g_inScene)
       return;
+   if (g_texturePass) {
+      g_currentCapture.clear();   // (drawn for its textures alone)
+      return;
+   }
    if (g_freeze) {
       g_currentCapture.clear();
       return;
+   }
+   {
+      auto was = g_objects.find(obj);
+      if (was != g_objects.end() && was->second.pending)
+         ends_wait();   // (drawn again this frame: another piece of it)
    }
    poster_backs(g_currentCapture);
    // Nothing of the model reached the capture this time (a piece of a model
@@ -10007,7 +10251,7 @@ void RenderRTObjectEnd(void)
    // all of it smoke, drawn as the volume's puffs: nothing of it to keep
    // (what was known of it -- its sprites, before -- would stay on screen)
    if (g_currentCapture.empty() && g_currentPuffed) {
-      g_objects.erase(obj);
+      g_objects.erase(obj);   // (not one being made ready: waited for above)
       return;
    }
    if (g_currentCapture.empty()) {
@@ -10113,7 +10357,7 @@ void RenderRTObjectEnd(void)
             c.prims.push_back(std::move(q));
          c.hash = hash_prims_unordered(c.prims);
          c.fresh = true;
-         c.steadied = false;
+         c.steadied = c.matched = false;
          c.wallApplied = false;
          c.settled = false;
          c.frame = g_frameNumber;
@@ -10137,14 +10381,14 @@ void RenderRTObjectEnd(void)
          c.whole = true;
          c.hash = hash_prims_unordered(c.prims);
          c.fresh = true;
-         c.steadied = false;
+         c.steadied = c.matched = false;
          c.wallApplied = false;
       } else if (!c.whole) {
          for (CapturedPrim &p : g_currentCapture)
             c.prims.push_back(std::move(p));
          c.hash = hash_prims_unordered(c.prims);
          c.fresh = true;
-         c.steadied = false;
+         c.steadied = c.matched = false;
          c.wallApplied = false;
       }
    } else {
@@ -10300,7 +10544,7 @@ void RenderRTObjectEnd(void)
       }
       c.prims = std::move(g_currentCapture);
       c.fresh = true;
-      c.steadied = false;
+      c.steadied = c.matched = false;
       c.wallApplied = false;
       c.frame = g_frameNumber;
       c.posed = RenderRTGameObjectPose(obj, c.pose) != 0;
@@ -10345,55 +10589,10 @@ void RenderRTObjectEnd(void)
                           g_currentWhole ? "whole" : "in pieces");
       }
    }
-   for (int k = 0; k < 3; ++k) {
-      c.bmin[k] = 1e30f;
-      c.bmax[k] = -1e30f;
-   }
-   for (const CapturedPrim &p : c.prims) {
-      if (p.sprite || (p.flags & RG_MESH_PRIMITIVE_TRANSLUCENT))
-         continue;   // particles and glows: not the model's body
-      for (const RgPrimitiveVertex &v : p.verts)
-         for (int k = 0; k < 3; ++k) {
-            c.bmin[k] = std::min(c.bmin[k], v.position[k]);
-            c.bmax[k] = std::max(c.bmax[k], v.position[k]);
-         }
-   }
-   // only for a model that holds still: sorting a moving one's faces anew
-   // each frame broke the match between its frames (its motion), so the
-   // denoiser smeared characters as they walked
-   bool hasSprites = false;
-   for (const CapturedPrim &p : c.prims)
-      hasSprites = hasSprites || p.sprite;
-   // (a moving one too, now: match_previous puts its faces back in last
-   // frame's order as it is given to the path tracer)
-   if (g_cfg.steadyFaces && c.whole && !c.steadied) {
-      steady_faces(c);
-      c.steadied = true;
-      if (c.unchanged >= 1 && !hasSprites)
-         c.settled = true;
-   }
-   const uint64_t shapeHash = hash_prims(c.prims);
-   // the normals are recomputed only when the shape changed
-   size_t total = 0;
-   for (const CapturedPrim &p : c.prims)
-      total += p.verts.size();
-   if (c.normals.size() == total && c.normalsHash == shapeHash) {
-      size_t i = 0;
-      for (CapturedPrim &p : c.prims)
-         for (RgPrimitiveVertex &v : p.verts)
-            v.normalPacked = c.normals[i++];
-   } else {
-      compute_normals(c.prims.data(), c.prims.size());
-      c.normals.clear();
-      for (const CapturedPrim &p : c.prims)
-         for (const RgPrimitiveVertex &v : p.verts)
-            c.normals.push_back(v.normalPacked);
-      c.normalsHash = shapeHash;
-   }
-   if (c.fresh && !c.wallApplied && c.whole && c.posed && g_cfg.wallOffset) {
-      wall_offset(c);
-      c.wallApplied = true;
-   }
+   if (costScope.verts >= 384 && g_cfg.endsAway)
+      ends_away(obj, c);
+   else
+      make_ready(c);
    g_currentCapture.clear();
 }
 
@@ -10418,6 +10617,7 @@ void RenderRTWorldBegin(uint32_t serial)
    g_lightFlameObj.clear();
    // a new world (a mission or a saved game loaded): the models kept from the
    // last one are not this one's, though some have the same numbers and places
+   ends_wait();
    g_objects.clear();
    g_worldSerial = serial;
    g_worldValid = false;
@@ -11491,6 +11691,7 @@ void arc_lights()
       return;
    static const float kArc[3] = {0.55f, 0.75f, 1.0f};
    constexpr float kMiddle = 750.0f, kEnd = 500.0f;   // (the game's units: 4 lumens each)
+   ends_wait();
    for (uint32_t obj : g_arcObjects) {
       auto it = g_objects.find(obj);
       if (it == g_objects.end())
