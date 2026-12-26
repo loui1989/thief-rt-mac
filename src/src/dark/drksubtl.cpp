@@ -755,6 +755,8 @@ void DarkHudFrame(void)
          fprintf(stderr, "Subtitles: test film %s (%d)\n", m, int(MoviePanel(m)));
       }
    }
+   extern void MantleSurveyTick(void);
+   MantleSurveyTick();   // (testing: drkgame.cpp)
    // (and THIEF_TEST_LOAD=game0003.sav: that saved game, two seconds into play)
    static const char* s_load = getenv("THIEF_TEST_LOAD");
    static double s_loadAt = -1.0;

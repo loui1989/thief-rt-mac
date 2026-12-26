@@ -36,6 +36,8 @@
 #include <phutils.h>
 #include <phmoapi.h>
 #include <physcast.h>
+#include <wr.h>
+#include <sphrcst.h>
 
 #include <phclimb.h>
 
@@ -441,13 +443,17 @@ static tSimTime g_MantleNoRetryUntil = 0;
 // where the crouched shape was found to fit, for the end of the mantle
 static mxs_vector g_MantleCrouchDest;
 
+// (testing: each step of a climb, and every attempt's outcome, in the log)
+extern "C" int g_MantleTrace;
+int g_MantleTrace = 0;
+
 // One line in the log per mantle attempt that ends differently from the last
 // (the retry below checks every frame, so repeats are dropped).
 static void MantleLog(const char *what, const char *detail = NULL)
 {
    static const char *s_last = NULL;
    static int s_lines = 0;
-   if (what == s_last || s_lines >= 400)
+   if (!g_MantleTrace && (what == s_last || s_lines >= 400))
       return;
    s_last = what;
    ++s_lines;
@@ -475,6 +481,32 @@ static const char *LedgeDetail(cPhysModel *pModel, const mxs_vector &ledge, cons
    return text;
 }
 
+static BOOL NewMantle();
+// (testing: climbing as it was before these, to compare)
+BOOL MantleAsBefore()
+{
+   static const BOOL s_before = getenv("DARK_TEST_OLD_MANTLE") != NULL;
+   return s_before;
+}
+static inline BOOL CanMantleOnto(ObjID objid);
+
+// Where the player, drawn into a ball and going forward onto the ledge, met
+// what broke the climb. (He goes most of the way in one step of the physics,
+// which finds what he meets before he is moved: he was still in front of the
+// ledge then, and fell back down.)
+static BOOL       g_MantleMet = FALSE;
+static mxs_vector g_MantleMetAt;
+
+void MantleMetSomething(ObjID objID, const mxs_vector *at)
+{
+   cPhysModel *pModel = g_PhysModels.GetActive(objID);
+   if (pModel && pModel->GetMantlingState() == 3 && !MantleAsBefore())
+   {
+      g_MantleMet = TRUE;
+      g_MantleMetAt = *at;
+   }
+}
+
 void BreakMantle(ObjID objID)
 {
    cPhysModel *pModel;
@@ -488,6 +520,21 @@ void BreakMantle(ObjID objID)
 
    if (!pModel->IsPlayer())
       return;
+
+   if (g_MantleMet && NewMantle())
+   {
+      // as far as he got (a hair short of it)
+      mxs_vector way;
+      mx_sub_vec(&way, &g_MantleMetAt, &pModel->GetLocationVec());
+      const float far = mx_mag_vec(&way);
+      if (far > 0.05f && far < PLAYER_RADIUS * 5)
+      {
+         mxs_vector at;
+         mx_scale_add_vec(&at, &pModel->GetLocationVec(), &way, (far - 0.05f) / far);
+         pModel->SetLocationVec(at);
+      }
+   }
+   g_MantleMet = FALSE;
 
    mx_mk_vec(&offset, 0, 0, PLAYER_HEAD_POS);
    pModel->SetSubModOffset(PLAYER_HEAD, offset);
@@ -510,6 +557,7 @@ void BreakMantle(ObjID objID)
    // touched as it went forward, the mantle broken there, and it ended
    // standing -- under the ceiling, and pushed back out of the space.)
    const BOOL end_crouched = g_MantleCrouch && pModel->GetMantlingState() >= 3;
+   const BOOL over_ledge = pModel->GetMantlingState() == 3 || pModel->GetMantlingState() == 4;
    g_MantleCrouch = FALSE;
    if (pModel->GetMantlingState() > 0 && pModel->GetMantlingState() < 3)
    {
@@ -568,6 +616,50 @@ void BreakMantle(ObjID objID)
 
    BOOL found_valid = PhysObjValidPos(objID, NULL);
 
+   // Over the ledge already, and something met on the way onto it: stood on
+   // the ledge there, or a little back, or else crouched -- not put back off
+   // it, to begin again (the search below goes back as readily as up).
+   if (!found_valid && over_ledge && NewMantle() && !MantleAsBefore())
+   {
+      mxs_vector back;
+      mx_copy_vec(&back, &orien.vec[0]);
+      back.z = 0;
+      if (!IsZeroVector(back))
+         mx_normeq_vec(&back);
+      for (int crouched = 0; crouched < (NewMantle() ? 2 : 1) && !found_valid; ++crouched)
+         for (float b = 0.0f; b < PLAYER_RADIUS * 2 && !found_valid; b += 0.15f)
+         {
+            mxs_vector at = pModel->GetLocationVec();
+            mx_scale_addeq_vec(&at, &back, -b);
+            // the floor under it
+            Location start, end, hit;
+            ObjID hit_obj = 0;
+            MakeLocationFromVector(&start, &at);
+            ComputeCellForLocation(&start);
+            mxs_vector under = at;
+            under.z -= PLAYER_RADIUS + 1.6f;
+            MakeLocationFromVector(&end, &under);
+            const int what = PhysRaycast(start, end, &hit, &hit_obj, 0, kCollideOBB | kCollideTerrain);
+            if (what == kCollideNone || what == kCollideInvalid || !CanMantleOnto(hit_obj))
+               continue;
+            at.z = hit.vec.z - PLAYER_FOOT_POS + (crouched ? 0.02f : 0.1f);
+            mx_sub_vec(&delta, &at, &pModel->GetLocationVec());
+            if (crouched ? PhysPlayerValidPosCrouched(objID, &delta) : PhysObjValidPos(objID, &delta))
+            {
+               found_valid = TRUE;
+               target_loc = at;
+               if (crouched)
+               {
+                  g_pPlayerMode->SetMode(kPM_Crouch);
+                  mxs_vector head_lower = {0, 0, -2.02f}, body_lower = {0, 0, -1.0f};
+                  PlayerMotionSetOffset(PLAYER_HEAD, &head_lower);
+                  PlayerMotionSetOffset(PLAYER_BODY, &body_lower);
+               }
+               MantleLog(crouched ? "something met on the ledge: crouched on it there" : "something met on the ledge: stood on it there");
+            }
+         }
+   }
+
    for (float dist = 0.1f; (dist < 4.0f) && !found_valid; dist += 0.1f)
    {
       mx_scale_add_vec(&target_loc, &pModel->GetLocationVec(), &orien.vec[0], -dist);
@@ -610,6 +702,8 @@ static inline BOOL CanMantleOnto(ObjID objid)
 // rather than only the whole of it -- the usual reason a mantle was refused,
 // or had to be retried from another angle. The forward move is scaled to match.
 static float g_MantleForward = 1.0f;
+// how much higher than usual over the ledge he goes onto it (a low one)
+static float g_MantleLow = 0.0f;
 
 // On unless "new_mantle 0": NewDark's own cam_ext.cfg turns it on.
 static BOOL NewMantle()
@@ -680,16 +774,125 @@ static BOOL MantleCastSkipsLadders(ObjID obj, const cPhysModel *, void *)
    return !PhysObjIsLadder(obj);
 }
 
-static BOOL CheckMantleCasts(ObjID objID);
+// A step up just behind the ledge -- a window's deep sill behind its lip, a
+// counter behind a rail -- within reach of the same climb: the climb is onto
+// it. (The Tarnished Mirror's first mission: a window with a lip 3 ft up and
+// a counter 1.5 ft higher 2 ft behind it. The climb was onto the lip, met the
+// counter's edge as it went forward, broke, and put the player back where he
+// had begun, again and again.) How far ahead of the head it begins and its
+// height; none when it is not there.
+struct sMantleStep
+{
+   BOOL found;
+   float ahead, z;
+   ObjID obj;
+};
+
+static sMantleStep FindMantleStep(cPhysModel *pModel, const mxs_vector &dir, float probe_up, float ledge_z)
+{
+   const sMantleStep none = {FALSE, 0, ledge_z, OBJ_NULL};
+   sMantleStep step = none;
+   const float kFar = PLAYER_RADIUS * 4;     // (twice what a climb goes forward)
+   const float kLow = 0.8f, kHigh = 2.5f;    // (lower, the climb passes over it)
+   const mxs_vector &head = pModel->GetLocationVec(PLAYER_HEAD);
+   Location start, end, hit;
+   ObjID hit_obj = 0;
+
+   // as far as the way ahead is clear, at the height the ledge was found from
+   mxs_vector at = head;
+   at.z += probe_up;
+   MakeLocationFromVector(&start, &at);
+   ComputeCellForLocation(&start);
+   mx_scale_addeq_vec(&at, &dir, kFar);
+   MakeLocationFromVector(&end, &at);
+   float clear = kFar;
+   if (PhysRaycast(start, end, &hit, &hit_obj, 0, kCollideOBB | kCollideTerrain) != kCollideNone)
+      clear = mx_dist_vec(&hit.vec, &start.vec) - 0.1f;
+
+   float lip = -1.0f, before = ledge_z, first = 0;
+   for (float d = 0.1f; d < clear; d += 0.2f)
+   {
+      at = head;
+      at.z += probe_up;
+      mx_scale_addeq_vec(&at, &dir, d);
+      MakeLocationFromVector(&start, &at);
+      ComputeCellForLocation(&start);
+      at.z = ledge_z - 0.2f;
+      MakeLocationFromVector(&end, &at);
+      hit_obj = 0;
+      const int what = PhysRaycast(start, end, &hit, &hit_obj, 0, kCollideOBB | kCollideTerrain);
+      if (what == kCollideInvalid)
+         break;
+      if (what == kCollideNone)
+         continue;
+      if (lip < 0)
+      {
+         lip = d;
+         first = hit.vec.z;
+      }
+      // (a roof's ridge, falling away steeply: nothing to be on)
+      else if (d < lip + 0.5f && first - hit.vec.z > (d - lip) * 1.2f && first - hit.vec.z < (d - lip) * 4.0f)
+         return none;
+      // (past what the climb would touch)
+      if (d > lip + PLAYER_RADIUS * 2)
+         break;
+      // (a step, not a slope: up all at once)
+      const BOOL up = hit.vec.z > before + 0.6f;
+      before = hit.vec.z;
+      if (hit.vec.z > ledge_z + kLow && hit.vec.z > step.z + 0.05f)
+      {
+         if (!up && !step.found)
+            break;
+         if (hit.vec.z > ledge_z + kHigh || !CanMantleOnto(hit_obj))
+            break;
+         if (!step.found)
+            step.ahead = d;
+         step.found = TRUE;
+         step.z = hit.vec.z;
+         step.obj = hit_obj;
+      }
+   }
+   return step;
+}
+
+// Is a low ledge one with a face to climb: straight up from near his feet to
+// near its top, not a slope or a stair
+static BOOL MantleHasFace(cPhysModel *pModel, const mxs_vector &dir, float ledge_z)
+{
+   float far[2];
+   const float feet = pModel->GetLocationVec(PLAYER_FOOT).z;
+   for (int k = 0; k < 2; ++k)
+   {
+      Location start, end, hit;
+      ObjID hit_obj = 0;
+      mxs_vector at = pModel->GetLocationVec(PLAYER_HEAD);
+      at.z = k ? ledge_z - 0.15f : max(feet, ledge_z - 1.0f);
+      MakeLocationFromVector(&start, &at);
+      ComputeCellForLocation(&start);
+      mx_scale_addeq_vec(&at, &dir, PLAYER_RADIUS * 3);
+      MakeLocationFromVector(&end, &at);
+      const int what = PhysRaycast(start, end, &hit, &hit_obj, 0, kCollideOBB | kCollideTerrain);
+      if (what == kCollideNone || what == kCollideInvalid)
+         return FALSE;
+      far[k] = mx_dist_vec(&hit.vec, &start.vec);
+   }
+   return fabsf(far[0] - far[1]) < 0.35f;
+}
+
+static BOOL CheckMantleCasts(ObjID objID, BOOL onto_step, BOOL *had_step);
 BOOL CheckMantle(ObjID objID)
 {
    PhysRaycastSetCallback(MantleCastSkipsLadders, NULL);
-   const BOOL result = CheckMantleCasts(objID);
+   BOOL had_step = FALSE;
+   static const BOOL s_noStep = getenv("DARK_TEST_NO_MANTLE_STEP") != NULL || MantleAsBefore();   // (testing: onto the ledge itself, never a step behind it)
+   BOOL result = CheckMantleCasts(objID, !s_noStep, &had_step);
+   if (!result && had_step)
+      result = CheckMantleCasts(objID, FALSE, NULL);   // (no room on it: the ledge itself)
    PhysRaycastClearCallback();
    return result;
 }
 
-static BOOL CheckMantleCasts(ObjID objID)
+static BOOL CheckMantleCasts(ObjID objID, BOOL onto_step, BOOL *had_step)
 {
    cPhysModel *pModel;
 
@@ -769,6 +972,30 @@ static BOOL CheckMantleCasts(ObjID objID)
       hit_obj = 0;
       if ((PhysRaycast(start_loc, end_loc, &hit_loc, &hit_obj, 0, kCollideOBB | kCollideTerrain) != kCollideNone) && CanMantleOnto(hit_obj))
       {
+         if (g_MantleTrace)
+         {
+            // (what lies ahead: the surface under a line forward, every 3 inches)
+            fprintf(stderr, "Mantle: probe %.2f ft up from head (%.3f %.3f %.3f), ledge z %.3f, object %d; ahead:", probe_up,
+                    pModel->GetLocationVec(PLAYER_HEAD).x, pModel->GetLocationVec(PLAYER_HEAD).y,
+                    pModel->GetLocationVec(PLAYER_HEAD).z, hit_loc.vec.z, hit_obj);
+            for (int i = 0; i <= 24; ++i)
+            {
+               Location a, b, h;
+               ObjID o = 0;
+               mxs_vector v = pModel->GetLocationVec(PLAYER_HEAD);
+               v.z += probe_up;
+               mx_scale_addeq_vec(&v, &movement_dir, i * 0.25f / (radius * 2));
+               MakeLocationFromVector(&a, &v);
+               ComputeCellForLocation(&a);
+               v.z -= probe_up + 6.0f;
+               MakeLocationFromVector(&b, &v);
+               if (PhysRaycast(a, b, &h, &o, 0, kCollideOBB | kCollideTerrain) != kCollideNone)
+                  fprintf(stderr, " %.2f%s", h.vec.z, o ? "o" : "");
+               else
+                  fprintf(stderr, " -");
+            }
+            fprintf(stderr, "\n");
+         }
          found_ledge = TRUE;
          g_MantleOnto = hit_obj;
       }
@@ -778,6 +1005,23 @@ static BOOL CheckMantleCasts(ObjID objID)
 
    if (!found_ledge)
       MantleLog(why);
+
+   sMantleStep step = {FALSE, 0, 0, OBJ_NULL};
+   if (found_ledge && onto_step && NewMantle())
+   {
+      mxs_vector dir = movement_dir;
+      if (!IsZeroVector(dir))
+      {
+         mx_normeq_vec(&dir);
+         step = FindMantleStep(pModel, dir, probe_up, hit_loc.vec.z);
+      }
+      if (step.found)
+      {
+         *had_step = TRUE;
+         hit_loc.vec.z = step.z;
+         g_MantleOnto = step.obj;
+      }
+   }
 
    if (found_ledge)
    {
@@ -874,6 +1118,27 @@ static BOOL CheckMantleCasts(ObjID objID)
 
       pModel->GetMantlingTargVec(&target_pos);
 
+      // A low ledge (a crate, a parapet: under some 2.6 ft): where the climb
+      // begins from is worked out down from the ledge, and was with his feet
+      // under the floor he stands on -- never a fit. From where he is, then.
+      // (Not on the run: that is a jump over it.)
+      g_MantleLow = 0.0f;
+      {
+         mxs_vector vel, dir = movement_dir;
+         PhysGetVelocity(objID, &vel);
+         if (!IsZeroVector(dir))
+            mx_normeq_vec(&dir);
+         const float above = hit_loc.vec.z - pModel->GetLocationVec(PLAYER_FOOT).z;
+         if (NewMantle() && !MantleAsBefore() && target_pos.z < pModel->GetLocationVec().z && above >= 1.0f &&
+             vel.x * vel.x + vel.y * vel.y < 2.0f * 2.0f && !IsZeroVector(movement_dir) &&
+             MantleHasFace(pModel, dir, hit_loc.vec.z))
+         {
+            g_MantleLow = pModel->GetLocationVec().z + 0.02f - target_pos.z;
+            target_pos.z += g_MantleLow;
+            pModel->SetMantlingTargVec(target_pos);
+         }
+      }
+
       mx_sub_vec(&delta, &target_pos, &pModel->GetLocationVec());
       if (!PhysObjValidPos(objID, &delta))
       {
@@ -946,16 +1211,71 @@ static BOOL CheckMantleCasts(ObjID objID)
            *out = d;
         return TRUE;
      };
+     // The way there: drawn into a ball, a foot over the ledge, the player
+     // goes forward from the lip. How far before the world is in its way (a
+     // climb that met something then was broken off, and the player often put
+     // back where he had begun).
+     auto way_to = [&](float to) {
+        float clear = 0.0f;
+        for (float f = 0.125f; f <= to + 0.001f; f += 0.125f)
+        {
+           mxs_vector at;
+           Location loc;
+           mx_add_vec(&at, &pModel->GetLocationVec(), &delta_full);
+           mx_scale_addeq_vec(&at, &movement_dir, f);
+           at.z += PLAYER_HEAD_POS;
+           MakeLocationFromVector(&loc, &at);
+           if (CellFromLoc(&loc) == CELL_INVALID || !SphrSphereInWorld(&loc, radius, 0))
+              break;
+           clear = f;
+        }
+        return clear;
+     };
+     // onto the step behind the lip: until its middle is over it
+     float full = 1.0f;
+     if (step.found)
+     {
+        const mxs_vector &head = pModel->GetLocationVec(PLAYER_HEAD);
+        const float from = ((target_pos.x - head.x) * movement_dir.x + (target_pos.y - head.y) * movement_dir.y) /
+                           (radius * 2);
+        full = ceilf((step.ahead + 0.3f - from) / (radius * 2) * 8.0f) / 8.0f;
+        full = min(2.0f, max(1.0f, full));
+        min_fwd = full;
+     }
+     static const BOOL s_noWay = getenv("DARK_TEST_NO_MANTLE_WAY") != NULL || MantleAsBefore();   // (testing: what is in the way not looked for)
+
      g_MantleForward = 1.0f;
      g_MantleCrouch = FALSE;
      BOOL fits = FALSE;
      mxs_vector crouch_delta;
-     for (int pass = 0; pass < 2 && !fits; ++pass)
+     // passes 0 and 1 only as far as the way there is clear; 2 and 3 without
+     // regard to that, as before (it often ends well all the same). Then 0 and
+     // 1 again a little to the one side and the other: a window's or a
+     // doorway's side in the way of a shoulder.
+     static const float sides[] = {0, 0.4f, -0.4f, 0.8f, -0.8f, 1.2f, -1.2f};
+     const mxs_vector delta_mid = delta_full;
+     float side = 0, way = full;
+     for (int go = 0; go < (NewMantle() && !MantleAsBefore() ? 16 : 4) && !fits; ++go)
      {
-        // pass 0: all the way; pass 1: part of the way (new mantle only)
-        const float hi = pass == 0 ? 1.0f : 0.875f, lo = pass == 0 ? 1.0f : min_fwd;
-        if (pass == 1 && !NewMantle())
+        const int pass = go < 4 ? go : go & 1;
+        if (!pass)
+        {
+           side = sides[go < 4 ? 0 : (go - 2) / 2];
+           delta_full = delta_mid;
+           delta_full.x -= movement_dir.y / (radius * 2) * side;
+           delta_full.y += movement_dir.x / (radius * 2) * side;
+           way = NewMantle() && !s_noWay ? way_to(full) : full;
+        }
+        if (go >= 4 && !PhysObjValidPos(objID, &delta_full))
+           continue;
+        // even passes: all the way; odd: part of the way (new mantle only)
+        const BOOL part = pass & 1;
+        float hi = part ? full - 0.125f : full;
+        const float lo = part ? min_fwd : full;
+        if ((part || pass > 1) && !NewMantle())
            break;
+        if (pass < 2)
+           hi = min(hi, way);
         for (float f = hi; f >= lo - 0.001f && !fits; f -= 0.125f)
            if (stand_at(f))
            {
@@ -981,6 +1301,13 @@ static BOOL CheckMantleCasts(ObjID objID)
            crouch_delta = d;
         }
      }
+     if (fits && side != 0)
+     {
+        target_pos.x -= movement_dir.y / (radius * 2) * side;
+        target_pos.y += movement_dir.x / (radius * 2) * side;
+        pModel->SetMantlingTargVec(target_pos);
+        MantleLog("(a little to the side)");
+     }
      if (g_MantleCrouch)
         mx_add_vec(&g_MantleCrouchDest, &pModel->GetLocationVec(), &crouch_delta);
      if (!fits)
@@ -1003,15 +1330,22 @@ static BOOL CheckMantleCasts(ObjID objID)
          mxs_vector vel;
          PhysGetVelocity(objID, &vel);
          vel.x = vel.y = 0;
-         if (vel.z < 0)
+         // (nor the jump's own speed up: from a crouch, his body went on up
+         // with it by itself, into the ceiling)
+         if (vel.z < 0 || !MantleAsBefore())
             vel.z = 0;
          PhysSetVelocity(objID, &vel);
+         if (!MantleAsBefore())
+         {
+            for (int part = 0; part < pModel->NumSubModels(); ++part)
+               pModel->GetDynamics(part)->SetVelocity(vel);
+         }
       }
       PlayerMotionActivate(kMoDisable);
       Label grunt = {"garclimb"};
       SchemaPlay(&grunt, NULL, NULL);
 
-      MantleLog(g_MantleCrouch ? "mantling, crouched" : "mantling", LedgeDetail(pModel, hit_loc.vec, movement_dir));
+      MantleLog(g_MantleCrouch ? "mantling, crouched" : step.found ? "mantling, onto the step behind the lip" : "mantling", LedgeDetail(pModel, hit_loc.vec, movement_dir));
       return TRUE;
    }
 
@@ -1070,8 +1404,20 @@ void UpdateMantling(cPhysModel *pModel, mxs_real dt)
 
    if (pModel->GetMantlingState() == 0)
    {
+      if (pModel->IsPlayer())
+         delta_t = 0;   // (one broken off part of the way)
       MantleRetry(pModel);
       return;
+   }
+
+   if (g_MantleTrace)
+   {
+      const mxs_vector &h = pModel->GetLocationVec(PLAYER_HEAD), &f = pModel->GetLocationVec(PLAYER_FOOT);
+      mxs_vector t;
+      pModel->GetMantlingTargVec(&t);
+      fprintf(stderr, "Mantle: state %d dt %.4f head (%.3f %.3f %.3f) foot z %.3f target (%.3f %.3f %.3f) body %.3f moving %.2f\n",
+              pModel->GetMantlingState(), dt, h.x, h.y, h.z, f.z, t.x, t.y, t.z, pModel->GetLocationVec(PLAYER_BODY).z,
+              pModel->GetVelocity(PLAYER_BODY).z);
    }
 
    switch (pModel->GetMantlingState())
@@ -1113,6 +1459,15 @@ void UpdateMantling(cPhysModel *pModel, mxs_real dt)
       {
          mxs_vector delta_pos;
          mxs_vector targ_vec;
+
+         // (not getting there: held by something he brushes against)
+         delta_t += dt;
+         if (delta_t > 2.0f && !MantleAsBefore())
+         {
+            delta_t = 0;
+            BreakMantle(pModel->GetObjID());
+            return;
+         }
 
          // Set up our target location
          pModel->GetMantlingTargVec(&targ_vec);
@@ -1280,7 +1635,7 @@ void UpdateMantling(cPhysModel *pModel, mxs_real dt)
             MakeLocationFromVector(&end, &targ_vec);
 
             ComputeCellForLocation(&start);
-            end.vec.z += PLAYER_FOOT_POS - 1.0;
+            end.vec.z += PLAYER_FOOT_POS - 1.0 - g_MantleLow;
 
             hit_obj = 0;
             if ((PhysRaycast(start, end, &hit, &hit_obj, 0) != kCollideNone) && CanMantleOnto(hit_obj))

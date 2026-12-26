@@ -2911,7 +2911,7 @@ bool DarkRenderPumpEvents(void)
    // A key the game still holds down that is up: its release never reached
    // the game (lost in a stall, or to the window losing focus) -- the
    // character walked on by itself and the keys seemed not to answer.
-   if (const Uint8 *state = SDL_GetKeyboardState(nullptr))
+   if (const Uint8 *state = testdriver::KeysHeld() ? nullptr : SDL_GetKeyboardState(nullptr))   // (a test script's are not in it)
       for (int sc = 0; sc < SDL_NUM_SCANCODES; ++sc)
          if (g_keysDown[sc] && !state[sc]) {
             g_keysDown[sc] = false;

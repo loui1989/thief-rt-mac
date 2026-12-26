@@ -98,6 +98,7 @@
 
 #include <objmedia.h>
 #include <phclimb.h>
+extern "C" int g_MantleTrace;   // (testing: phclimb.cpp)
 #include <phcore.h>
 #include <phprop.h>
 #include <phoprop.h>
@@ -6246,12 +6247,56 @@ static void ResolveCollision(cPhysClsn * pClsn, mxs_real dt)
 
    if (pModel->IsMantling())
    {
+      if (g_MantleTrace)
+      {
+         const mxs_vector &v = pModel->GetVelocity();
+         fprintf(stderr, "Mantle: met something: part %d, kind %x, result %d, at (%.3f %.3f %.3f), object %d, facing (%.2f %.2f %.2f), velocity (%.2f %.2f %.2f)\n",
+                 pClsn->GetSubModId(), pClsn->GetType(), pClsn->GetResult(), pClsn->GetLoc().x, pClsn->GetLoc().y,
+                 pClsn->GetLoc().z, (pClsn->GetType() & kPC_Object) ? pClsn->GetObjID2() : 0, normal.x, normal.y, normal.z,
+                 v.x, v.y, v.z);
+      }
+      // (the floor under his feet as he gets ready to climb, landing on it:
+      // nothing in the way. It broke a climb begun from a ledge just reached)
+      if (!MantleAsBefore() && pModel->GetMantlingState() < 3 && normal.z > 0.7f && !(pClsn->GetType() & kPC_Object) &&
+          pClsn->GetSubModId() != PLAYER_HEAD && pClsn->GetSubModId() != PLAYER_BODY)
+      {
+         mxs_vector zero;
+         mx_zero_vec(&zero);
+         for (int part = 0; part < pModel->NumSubModels(); ++part)
+            pModel->GetDynamics(part)->SetVelocity(zero);
+         delete pClsn;
+         return;
+      }
+      // (nor the wall he goes up along, brushed: what of his way goes into it
+      // is left off, the rest goes on)
+      if (!MantleAsBefore() && pModel->GetMantlingState() < 3 && fabsf(normal.z) < 0.3f && !IsZeroVector(normal) &&
+          !(pClsn->GetType() & kPC_Object))
+      {
+         for (int part = -1; part < pModel->NumSubModels(); ++part)
+         {
+            mxs_vector vel = pModel->GetDynamics(part)->GetVelocity();
+            const float into = mx_dot_vec(&vel, &normal);
+            if (into < 0)
+            {
+               mx_scale_addeq_vec(&vel, &normal, -into);
+               pModel->GetDynamics(part)->SetVelocity(vel);
+            }
+         }
+         delete pClsn;
+         return;
+      }
+      MantleMetSomething(pClsn->GetObjID(), &pClsn->GetLoc());
       BreakMantle(pClsn->GetObjID());
       delete pClsn;
       return;
    }
    if ((pClsn->GetType() & kPC_Object) && pClsn->GetModel2()->IsMantling())
    {
+      if (g_MantleTrace)
+         fprintf(stderr, "Mantle: met by object %d (part %d), result %d, at (%.3f %.3f %.3f), facing (%.2f %.2f %.2f)\n",
+                 pClsn->GetObjID(), pClsn->GetSubModId2(), pClsn->GetResult(), pClsn->GetLoc2().x, pClsn->GetLoc2().y,
+                 pClsn->GetLoc2().z, normal.x, normal.y, normal.z);
+      MantleMetSomething(pClsn->GetObjID2(), &pClsn->GetLoc2());
       BreakMantle(pClsn->GetObjID2());
       delete pClsn;
       return;

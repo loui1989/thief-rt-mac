@@ -18,6 +18,7 @@ namespace testdriver {
 
 bool Active();
 bool Windowed(int &width, int &height);   // THIEF_TEST_WINDOW
+bool KeysHeld();                          // hold:w -- keys down that the keyboard doesn't have down
 void Tick(SDL_Window *window);            // each frame (and while loading)
 // What the Remastered menus show (set by their glue): for the log
 void SetPageQuery(const char *(*topPage)(void));

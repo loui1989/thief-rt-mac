@@ -70,6 +70,9 @@
 #include <contain.h>
 #include <rendprop.h>
 #include <physapi.h>
+#include <physcast.h>
+#include <phclimb.h>
+#include <plyrmode.h>
 #include <mnamprop.h>
 #include <mnumprop.h>
 #include <darkai.h>
@@ -1157,6 +1160,140 @@ static void place_player(const mxs_vector* pos, float heading)
    fac.tz = (mxs_ang)(int)(heading * 65536.0f / 360.0f);
    AutoAppIPtr(GameTools);
    pGameTools->TeleportObject(PlayerObject(), pos, &fac, OBJ_NULL);
+}
+
+// (testing: a survey of the mission's ledges, mantlesurvey:N in a test script --
+// N places in front of a ledge 1.5 to 6 ft up, the same ones every time; at
+// each he jumps, jump held for two seconds, and the log says how far up he
+// ended. DARK_TEST_OLD_MANTLE=1: as climbing was before, to compare.)
+extern "C" int g_MantleSurvey;
+int g_MantleSurvey = 0;
+void MantleSurveyTick(void)
+{
+   struct Site { float x, y, z, h, ledge; };
+   constexpr size_t kMost = 20000;
+   static Site s_sites[kMost];
+   static size_t s_n = 0;
+   static size_t s_at = 0;
+   static int s_state = -1, s_up = 0;
+   static tSimTime s_since = 0;
+   if (!g_MantleSurvey || !PlayerObjectExists())
+      return;
+   const ObjID me = PlayerObject();
+   const tSimTime now = GetSimTime();
+   auto cast = [](float ax, float ay, float az, float bx, float by, float bz, mxs_vector* at) {
+      mxs_vector a = {ax, ay, az}, b = {bx, by, bz};
+      Location la, lb, h;
+      ObjID o = 0;
+      MakeLocationFromVector(&la, &a);
+      ComputeCellForLocation(&la);
+      MakeLocationFromVector(&lb, &b);
+      const int what = PhysRaycast(la, lb, &h, &o, 0, kCollideOBB | kCollideTerrain);
+      *at = h.vec;
+      return what == kCollideInvalid ? -1 : what == kCollideNone ? 0 : 1;
+   };
+   if (s_state < 0)
+   {
+      const mxs_vector here = ObjPosGet(me)->loc.vec;
+      for (int c = 0; c < wr_num_cells; ++c)
+      {
+         const mxs_vector m = WR_CELL(c)->sphere_center;
+         mxs_vector f, w, l;
+         if (WR_CELL(c)->medium != 1 || cast(m.x, m.y, m.z, m.x, m.y, m.z - 20.0f, &f) != 1)
+            continue;
+         for (int k = 0; k < 8; ++k)
+         {
+            const float a = k * 45.0f, dx = cosf(a * 0.0174533f), dy = sinf(a * 0.0174533f);
+            const float low = f.z + 1.3f;
+            if (cast(f.x, f.y, low, f.x + dx * 8, f.y + dy * 8, low, &w) != 1)
+               continue;
+            const float px = w.x - dx * 1.4f, py = w.y - dy * 1.4f;
+            mxs_vector g;
+            if (cast(px, py, low, px, py, low - 3.0f, &g) != 1 || fabsf(g.z - f.z) > 0.1f)
+               continue;
+            mxs_vector d = {px - here.x, py - here.y, g.z + 3.05f - here.z};
+            if (!PhysObjValidPos(me, &d))
+               continue;
+            const float in = 0.5f;
+            if (cast(px, py, g.z + 6.5f, w.x + dx * in, w.y + dy * in, g.z + 6.5f, &l) != 0 ||
+                cast(w.x + dx * in, w.y + dy * in, g.z + 6.5f, w.x + dx * in, w.y + dy * in, g.z + 1.5f, &l) != 1)
+               continue;
+            // (with room to be on it, near its edge or a little further on)
+            BOOL room = FALSE;
+            for (float on = 0.4f; on < 2.0f && !room; on += 0.4f)
+            {
+               mxs_vector r = {w.x + dx * on - here.x, w.y + dy * on - here.y, l.z + 3.1f - here.z};
+               room = PhysObjValidPos(me, &r) || PhysPlayerValidPosCrouched(me, &r);
+            }
+            if (!room)
+               continue;
+            if (s_n < kMost)
+               s_sites[s_n++] = {px, py, g.z + 3.05f, a, l.z - g.z};
+         }
+      }
+      unsigned seed = 12345;
+      for (size_t i = s_n; i > 1; --i)
+      {
+         seed = seed * 1103515245u + 12345u;
+         std::swap(s_sites[i - 1], s_sites[(seed >> 8) % i]);
+      }
+      fprintf(stderr, "Survey: %d ledges found\n", (int)s_n);
+      // (DARK_TEST_SITES=7,54,60: only those of them)
+      if (const char* only = getenv("DARK_TEST_SITES"))
+      {
+         static Site s_some[64];
+         size_t n = 0;
+         for (const char* p = only; *p && n < 64; p += strcspn(p, ","), p += *p == ',')
+            if ((size_t)atoi(p) < s_n)
+               s_some[n++] = s_sites[atoi(p)];
+         memcpy(s_sites, s_some, n * sizeof(Site));
+         s_n = n;
+      }
+      s_state = 0;
+   }
+   if (s_at >= s_n || s_at >= (size_t)g_MantleSurvey)
+   {
+      fprintf(stderr, "Survey: done, %d of %d up\n", s_up, (int)s_at);
+      g_MantleSurvey = 0;
+      return;
+   }
+   const Site& s = s_sites[s_at];
+   if (s_state == 0)
+   {
+      mxs_vector p = {s.x, s.y, s.z};
+      mxs_vector zero = {0, 0, 0};
+      PhysSetVelocity(me, &zero);
+      place_player(&p, s.h);
+      s_state = 1;
+      s_since = now;
+   }
+   else if (s_state == 1 && now - s_since > 500)
+   {
+      SetJumpState(TRUE);
+      PhysPlayerJump(me, 14.0f);   // (JUMP_SPEED, plyrspd.h)
+      s_state = 2;
+      s_since = now;
+   }
+   else if (s_state == 2 && now - s_since > 2000)
+   {
+      SetJumpState(FALSE);
+      if (PhysObjIsMantling(me))
+         BreakMantle(me);
+      s_state = 3;
+      s_since = now;
+   }
+   else if (s_state == 3 && now - s_since > 600)
+   {
+      const mxs_vector& at = ObjPosGet(me)->loc.vec;
+      const float up = at.z - s.z;
+      const bool ok = up > 1.2f && PhysObjValidPos(me, NULL);
+      s_up += ok;
+      fprintf(stderr, "Survey %d: at %.1f %.1f %.1f heading %.0f, ledge %.2f ft: %s, %.2f ft up, %.2f ft on\n", (int)s_at, s.x, s.y,
+              s.z, s.h, s.ledge, ok ? "UP" : "no", up,
+              (at.x - s.x) * cosf(s.h * 0.0174533f) + (at.y - s.y) * sinf(s.h * 0.0174533f));
+      ++s_at;
+      s_state = 0;
+   }
 }
 
 static void console_teleport(char* value)

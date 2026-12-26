@@ -35,6 +35,7 @@ extern char **environ;
 // (rendloop.c, portglw.c)
 extern "C" {
 void RenderRTTestSet(const char *setting);
+extern int g_MantleTrace, g_MantleSurvey;
 extern int g_test_view, g_test_view_cell, g_glw_off, g_MdGlOff;
 extern float g_test_view_at[3], g_test_view_face[2];
 }
@@ -141,7 +142,8 @@ void mouse(SDL_Window *w, const std::string &arg, int clicks)
    }
 }
 
-void key(SDL_Window *w, const std::string &name)
+// which: 1 pressed, 2 let go, 3 both
+void key(SDL_Window *w, const std::string &name, int which = 3)
 {
    const SDL_Keycode k = SDL_GetKeyFromName(name.c_str());
    if (k == SDLK_UNKNOWN) {
@@ -149,6 +151,8 @@ void key(SDL_Window *w, const std::string &name)
       return;
    }
    for (Uint32 type : {Uint32(SDL_KEYDOWN), Uint32(SDL_KEYUP)}) {
+      if (!(which & (type == SDL_KEYDOWN ? 1 : 2)))
+         continue;
       SDL_Event e = {};
       e.type = type;
       e.key.windowID = w ? SDL_GetWindowID(w) : 0;
@@ -219,6 +223,9 @@ bool Windowed(int &width, int &height)
 void SetPageQuery(const char *(*topPage)(void)) { st().page = topPage; }
 void SetFinder(bool (*find)(const char *what, float *fx, float *fy)) { st().find = find; }
 
+static bool s_keysHeld = false;
+bool KeysHeld() { return s_keysHeld; }
+
 void Tick(SDL_Window *w)
 {
    State &s = st();
@@ -286,6 +293,12 @@ void Tick(SDL_Window *w)
          s.resume = Clock::now() + std::chrono::milliseconds(150);
          return;
       }
+      if (verb == "hold" || verb == "release") {   // a key kept down: hold:w wait:1 release:w
+         key(w, arg, verb == "hold" ? 1 : 2);
+         s_keysHeld = true;
+         say(verb.c_str(), arg);
+         return;
+      }
       // the scene from x,y,z facing pitch,heading; from a cell's middle
       // (cell,pitch,heading); the walls from OpenGL's buffers or the old way
       if (verb == "view") {
@@ -298,6 +311,10 @@ void Tick(SDL_Window *w)
          g_glw_off = arg == "0";
       else if (verb == "models")
          g_MdGlOff = arg == "0";
+      else if (verb == "mantlesurvey")   // N ledges of the mission climbed, in the log (drkgame.cpp)
+         g_MantleSurvey = std::max(1, atoi(arg.c_str()));
+      else if (verb == "mantlelog")   // each step of a climb, in the log (phclimb.cpp)
+         g_MantleTrace = arg != "0";
       else if (verb == "rt") {   // a path tracer's setting: rt:reach=20
          RenderRTTestSet(arg.c_str());
          say("rt", arg);

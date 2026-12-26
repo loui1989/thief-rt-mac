@@ -29,6 +29,9 @@ EXTERN void BreakClimb(ObjID objID, BOOL jumping, BOOL jump_thru);
 EXTERN BOOL CheckClimb(ObjID objID);
 
 EXTERN void BreakMantle(ObjID objID);
+// before BreakMantle: where the climbing player met what breaks the climb
+EXTERN BOOL MantleAsBefore();
+EXTERN void MantleMetSomething(ObjID objID, const mxs_vector *at);
 EXTERN BOOL CheckMantle(ObjID objID);
 // a ladder: an object with climbable sides (phmodobb)
 EXTERN BOOL PhysObjIsLadder(ObjID objID);
