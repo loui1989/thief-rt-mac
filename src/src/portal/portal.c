@@ -1723,6 +1723,7 @@ unsigned portal_sound_world(void (*fn)(void *user, int n, const float *xyz,
 #include <render_rt.h>
 #include <stdlib.h>
 extern void *lgd3d_rt_texture_for_bitmap(grs_bitmap *bm);
+extern grs_bitmap *ectsAnimTxtWorldFrame(int txt_id, int n);
 extern void *RenderBackendCreateTexture(int width, int height, const void *rgba, int rowBytes);
 extern void *portal_rt_water_texture(r3s_texture tex);
 extern float hw_water_tex_scale;
@@ -2409,6 +2410,16 @@ static void portal_rt_submit_world(void)
          if (tex && !handle)
             handle = lgd3d_rt_texture_for_bitmap(tex);
          RenderRTWorldTexture(c, handle);
+         // a new world: every frame of a texture that animates, for the ray
+         // tracer to make ready with the rest before the first frame shows
+         // (the Tarnished Mirror's machines, some 30 such textures: each
+         // round of new frames was a hitch, the first seconds long)
+         if (RenderRTFirstScene() && portal_rt_texture_seen[c] == 1) {
+            grs_bitmap *bm;
+            int n;
+            for (n = 0; (bm = ectsAnimTxtWorldFrame(c, n)) != NULL; ++n)
+               lgd3d_rt_texture_for_bitmap(bm);
+         }
       }
    }
    if (portal_rt_stand_in_water)

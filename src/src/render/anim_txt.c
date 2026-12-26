@@ -432,6 +432,23 @@ void ectsAnimTxtUpdateAll(void)
          ectsAnimTxtGetFrame(yet_another_secret_list[i]);
 }
 
+// The n-th frame of a world texture that animates, by the texture's number;
+// NULL past its last, or if it doesn't. (The ray tracer's: all of them made
+// ready as the mission loads, portal.c)
+grs_bitmap *ectsAnimTxtWorldFrame(int txt_id, int n)
+{
+   int i;
+   for (i=0; i<MAX_SECRET_TXT; i++)
+      if (yet_another_secret_list[i])
+      {
+         ectsAnimInfo *animData=GetResAnimData(yet_another_secret_list[i]);
+         if (animData && animData->txt_id==txt_id)
+            return n>=0 && n<animData->cnt && animData->frame_hnd[n] ?
+               (grs_bitmap *)IRes_DataPeek(animData->frame_hnd[n]) : NULL;
+      }
+   return NULL;
+}
+
 // @TBD: this doesn't have any sort of good correspondent in the new
 // resource model. Do we care?
 void  ectsAnimTxtRemapAll(int *mapping, int cnt)

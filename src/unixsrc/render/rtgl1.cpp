@@ -9527,7 +9527,7 @@ int RenderRTPlayerBodyItemWanted(uint32_t obj)
    return 1;
 }
 
-int RenderRTFirstScene(void) { return g_inScene && g_worldFresh && !g_freeze ? 1 : 0; }
+int RenderRTFirstScene(void) { return g_worldFresh && !g_freeze ? 1 : 0; }
 
 // (g_texturePass: the models drawn meanwhile are not kept, RenderRTObjectEnd)
 void RenderRTTexturePass(int begin)
