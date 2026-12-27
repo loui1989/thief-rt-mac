@@ -258,6 +258,8 @@ input_code g_valid_input_controls[] = {
 	{"mouse_axisy", -1},
 	{"mouse_axisz", -1},
 	{"mouse_wheel", -1},
+	{"mouse_wheel_up", -1},     // (Thief Gold Remastered's: a command each way)
+	{"mouse_wheel_down", -1},
 	{"joy1", 0},
 	{"joy2", 0},
 	{"joy3", 0},
@@ -641,7 +643,7 @@ BOOL cIBInputMapper::TrapHandler(uiEvent* p_event)
 		{
 			if (mouse_event->wheel && action == 128)
 			{
-				strcpy(bind_control, "mouse_wheel");
+				strcpy(bind_control, mouse_event->wheel > 0 ? "mouse_wheel_up" : "mouse_wheel_down");
 				break;
 			}
 			char butt_str[32] = {};
@@ -1358,7 +1360,10 @@ int cIBInputMapper::ProcessMouseButton(uiMouseEvent* event)
 	}
 
 	auto* control = m_control_binds.Find("mouse_wheel");
-	if (isMouseWheel && control != nullptr)
+	// (a command of its own for each way comes first: a key press of it)
+	const char* oneWay = event->wheel > 0 ? "mouse_wheel_up" : "mouse_wheel_down";
+	const bool hasOneWay = isMouseWheel && event->wheel && m_control_binds.Find(oneWay) != nullptr;
+	if (isMouseWheel && (control != nullptr || hasOneWay))
 	{
 		// One step a notch, and at most one each 0.12 s: a Mac trackpad or
 		// Magic Mouse sends a burst of scroll events a swipe, and a weapon or
@@ -1370,6 +1375,12 @@ int cIBInputMapper::ProcessMouseButton(uiMouseEvent* event)
 		if (event->wheel == 0 || (s_lastWheel && nowMs - s_lastWheel < 120))
 			return 1;
 		s_lastWheel = nowMs;
+		if (hasOneWay)
+		{
+			SendButtonCmd(oneWay, true, 0);
+			SendButtonCmd(oneWay, false, 0);
+			return 1;
+		}
 		char final[64]{};
 		StripControl(final, control);
 		sprintf(butt_str, " %d", event->wheel > 0 ? 1 : -1);

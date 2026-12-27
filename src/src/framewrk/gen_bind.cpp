@@ -1767,8 +1767,31 @@ void InitIBVars ()
    FILE *pFile = fopen( "user.bnd", "r" );
    if ( pFile ) {
       //user's local version
+      char header[128] = "";
+      if (!fgets(header, sizeof(header), pFile))
+         header[0] = '\0';
       fclose( pFile );
       g_pInputBinder->LoadBndFile ("user.bnd", HK_GAME_MODE, NULL);
+      // One the Remastered's menus saved before the mouse wheel's two ways
+      // had names here (drkkexui.cpp, binds_save): its dark.bnd's binds of
+      // them had been dropped as unknown. Given back, once: saved again, the
+      // file says 2, and a wheel bound to nothing stays so.
+      if (strstr(header, "(the Remastered menus)") && !strstr(header, "(the Remastered menus), 2"))
+      {
+         ulong old_context = 0;
+         g_pInputBinder->GetContext(&old_context);
+         g_pInputBinder->SetContext(HK_GAME_MODE, TRUE);
+         char either[256] = "", up[256] = "", down[256] = "";
+         g_pInputBinder->QueryBind("mouse_wheel", either, sizeof(either));
+         g_pInputBinder->QueryBind("mouse_wheel_up", up, sizeof(up));
+         g_pInputBinder->QueryBind("mouse_wheel_down", down, sizeof(down));
+         if (!either[0] && !up[0] && !down[0])
+         {
+            g_pInputBinder->Bind("mouse_wheel_up", "next_item");
+            g_pInputBinder->Bind("mouse_wheel_down", "prev_item");
+         }
+         g_pInputBinder->SetContext(old_context, TRUE);
+      }
       g_pInputBinder->LoadBndFile ("user2.bnd", HK_GAME2_MODE, NULL);
    } else {
       //game specific bnd file

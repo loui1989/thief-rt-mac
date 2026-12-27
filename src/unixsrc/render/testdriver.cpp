@@ -297,6 +297,16 @@ void Tick(SDL_Window *w)
          s.resume = Clock::now() + std::chrono::milliseconds(150);
          return;
       }
+      if (verb == "wheel") {   // the mouse wheel a notch: wheel:1 up, wheel:-1 down
+         SDL_Event e = {};
+         e.type = SDL_MOUSEWHEEL;
+         e.wheel.windowID = w ? SDL_GetWindowID(w) : 0;
+         e.wheel.y = atoi(arg.c_str());
+         e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+         SDL_PushEvent(&e);
+         say("wheel", arg);
+         return;
+      }
       if (verb == "hold" || verb == "release") {   // a key kept down: hold:w wait:1 release:w
          key(w, arg, verb == "hold" ? 1 : 2);
          s_keysHeld = true;

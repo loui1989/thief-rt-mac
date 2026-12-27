@@ -1062,7 +1062,8 @@ std::string pretty_control(const std::string& c)
       {"pad_quick_save", "Left Stick+Y"}, {"pad_quick_load", "Left Stick+B"}, {"pad_left_x", "Left Stick"},
       {"pad_left_y", "Left Stick"}, {"pad_right_x", "Right Stick"}, {"pad_right_y", "Right Stick"},
       {"mouse1", "Left Mouse"}, {"mouse2", "Right Mouse"}, {"mouse3", "Middle Mouse"}, {"mouse4", "Mouse 4"},
-      {"mouse_wheel", "Mouse Wheel"}, {"mousedouble1", "Double Left Mouse"}, {"mousedouble2", "Double Right Mouse"},
+      {"mouse_wheel", "Mouse Wheel"},
+      {"mouse_wheel_up", "Wheel Up"}, {"mouse_wheel_down", "Wheel Down"}, {"mousedouble1", "Double Left Mouse"}, {"mousedouble2", "Double Right Mouse"},
       {"shift", "Shift"}, {"ctrl", "Ctrl"}, {"alt", "Alt"}, {"esc", "Esc"}, {"enter", "Enter"},
       {"space", "Space"}, {"backspace", "Backspace"}, {"tab", "Tab"}, {"ins", "Insert"}, {"del", "Delete"},
       {"home", "Home"}, {"end", "End"}, {"pgup", "Page Up"}, {"pgdn", "Page Down"}, {"up", "Up"}, {"down", "Down"},
@@ -1231,7 +1232,9 @@ void binds_save()
    ulong old = 0;
    g_pInputBinder->GetContext(&old);
    g_pInputBinder->SetContext(HK_GAME_MODE, TRUE);
-   g_pInputBinder->SaveBndFile("user.bnd", (char*)"; Thief RT: your controls (the Remastered menus)");
+   g_pInputBinder->SaveBndFile("user.bnd", (char*)"; Thief RT: your controls (the Remastered menus), 2");
+   // (2: the mouse wheel known each way -- gen_bind.cpp gives a file from
+   // before that the Remastered's, once)
    g_pInputBinder->SetContext(old, TRUE);
 }
 
