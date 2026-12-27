@@ -33,6 +33,8 @@
 #include <plycbllm.h>
 
 #include <crattach.h>
+#include <physapi.h>
+#include <playrobj.h>
 #include <creatapi.h>
 #include <creatext.h>
 #include <creature.h>
@@ -126,26 +128,19 @@ struct sDetailAttachKept
 };
 static cDynArray<sDetailAttachKept> g_DetailAttachKept;
 
-// Every attached object placed where its link puts it. Once a frame, before
-// the scene is drawn.
-EXTERN void DetailAttachmentsUpdate(void)
+// An attached object placed where its link puts it.
+static void DetailAttachmentPlace(LinkID id, const sLink &link)
 {
-   if (g_pDetailAttachRelation == NULL)
-      return;
-   ILinkQuery *query = g_pDetailAttachRelation->Query(LINKOBJ_WILDCARD, LINKOBJ_WILDCARD);
-   for (; !query->Done(); query->Next())
    {
-      sLink link;
-      query->Link(&link);
       // (a link on archetypes -- abstract objects, negative numbers, as
       // Malazar's Tower has -- is no place in the world: looked up as one it
       // was out of every array, and the game crashed loading the mission)
       if (link.source <= 0 || link.dest <= 0)
-         continue;
-      const sDetailAttachData *data = (const sDetailAttachData *)g_pDetailAttachRelation->GetData(query->ID());
+         return;
+      const sDetailAttachData *data = (const sDetailAttachData *)g_pDetailAttachRelation->GetData(id);
       ObjPos *parent = ObjPosGet(link.dest);
       if (parent == NULL || link.source == link.dest)
-         continue;
+         return;
       if (data != NULL)
       {
          static const sDetailAttachData zero = {};
@@ -157,10 +152,10 @@ EXTERN void DetailAttachmentsUpdate(void)
          static cDynArray<LinkID> logged;
          BOOL seen = FALSE;
          for (int i = 0; i < logged.Size() && !seen; ++i)
-            seen = logged[i] == query->ID();
+            seen = logged[i] == id;
          if (!seen && logged.Size() < 64)
          {
-            logged.Append(query->ID());
+            logged.Append(id);
             if (data)
                mprintf("Detail attachment: %d on %d, type %d joint %d, at (%.2f %.2f %.2f), turned (%d %d %d)%s\n",
                        link.source, link.dest, data->type, data->joint, data->relPos.x, data->relPos.y,
@@ -179,6 +174,14 @@ EXTERN void DetailAttachmentsUpdate(void)
       {
          loc = GetCreatureJointPos(link.dest, data->joint);
          orient = GetCreatureJointOrient(link.dest, data->joint);
+      }
+      else if (data != NULL && data->type == 3 && link.dest == PlayerObject() && data->vhotSub >= 0 &&
+               data->vhotSub < PLAYER_SHIN + 1 && PhysObjHasPhysics(link.dest))
+      {
+         // the player has no model: a part of the body, the physics' (0 the
+         // head, 1 the feet, 2 the body, 3 a knee, 4 a shin)
+         PhysGetSubModLocation(link.dest, data->vhotSub, &loc);
+         mx_ang2mat(&orient, &parent->fac);
       }
       else
       {
@@ -199,15 +202,15 @@ EXTERN void DetailAttachmentsUpdate(void)
          // its place relative to the parent when first seen
          sDetailAttachKept *kept = NULL;
          for (int i = 0; i < g_DetailAttachKept.Size() && !kept; ++i)
-            if (g_DetailAttachKept[i].link == query->ID())
+            if (g_DetailAttachKept[i].link == id)
                kept = &g_DetailAttachKept[i];
          if (kept == NULL)
          {
             ObjPos *own = ObjPosGet(link.source);
             if (own == NULL)
-               continue;
+               return;
             sDetailAttachKept k;
-            k.link = query->ID();
+            k.link = id;
             mxs_vector d;
             mx_sub_vec(&d, &own->loc.vec, &loc);
             mx_mat_tmul_vec(&k.relPos, &orient, &d);     // into the parent's space
@@ -228,12 +231,36 @@ EXTERN void DetailAttachmentsUpdate(void)
       ObjPos *own = ObjPosGet(link.source);
       if (own != NULL && mx_dist2_vec(&own->loc.vec, &where) < 0.0001f &&
           own->fac.tx == fac.tx && own->fac.ty == fac.ty && own->fac.tz == fac.tz)
-         continue;
+         return;
       PosPropLock++;
       ObjPosUpdate(link.source, &where, &fac);
       PosPropLock--;
    }
+}
+
+// Every one of them, once a frame, before the scene is drawn.
+EXTERN void DetailAttachmentsUpdate(void)
+{
+   if (g_pDetailAttachRelation == NULL)
+      return;
+   ILinkQuery *query = g_pDetailAttachRelation->Query(LINKOBJ_WILDCARD, LINKOBJ_WILDCARD);
+   for (; !query->Done(); query->Next())
+   {
+      sLink link;
+      query->Link(&link);
+      DetailAttachmentPlace(query->ID(), link);
+   }
    SafeRelease(query);
+}
+
+// ... and at once when its link is told where: a script asks for the place
+// straight after. (The Tarnished Mirror's rising water puts a marker on the
+// player's head, body and knees to tell how deep he is: still at the world's
+// middle, that was never in the water.)
+static void LGAPI DetailAttachRelationListener(sRelationListenMsg *msg, RelationListenerData)
+{
+   if (msg->type & kListenLinkModify)
+      DetailAttachmentPlace(msg->id, msg->link);
 }
 
 void LGAPI CreatureAttachRelationListener(sRelationListenMsg *msg, RelationListenerData data)
@@ -274,6 +301,7 @@ void InitCreatureAttachments()
    // (before any mission's relations are read, so its link data is kept)
    g_pDetailAttachRelation = CreateStandardRelation(&sDetailAttachRelDesc, &sDetailAttachRelDataDesc, kQCaseSetAll);
    StructDescRegister(&sDetailAttachStructDesc);
+   g_pDetailAttachRelation->Listen(kListenLinkModify, DetailAttachRelationListener, NULL);
 }
 
 void TermCreatureAttachments()

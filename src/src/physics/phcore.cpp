@@ -6245,7 +6245,12 @@ static void ResolveCollision(cPhysClsn * pClsn, mxs_real dt)
    // Set the collision result
    pClsn->SetResult(DetermineCollisionResult(pClsn));
 
-   if (pModel->IsMantling())
+   // (a trigger's bounds -- a script told of who goes in and out -- are
+   // nothing to run into: they broke a climb across them. The Tarnished
+   // Mirror's rising water is one, its surface at the ledge out of it.)
+   const BOOL met_trigger = integration_backup == 1.0;
+
+   if (pModel->IsMantling() && !met_trigger)
    {
       if (g_MantleTrace)
       {
@@ -6290,7 +6295,7 @@ static void ResolveCollision(cPhysClsn * pClsn, mxs_real dt)
       delete pClsn;
       return;
    }
-   if ((pClsn->GetType() & kPC_Object) && pClsn->GetModel2()->IsMantling())
+   if ((pClsn->GetType() & kPC_Object) && pClsn->GetModel2()->IsMantling() && !met_trigger)
    {
       if (g_MantleTrace)
          fprintf(stderr, "Mantle: met by object %d (part %d), result %d, at (%.3f %.3f %.3f), facing (%.2f %.2f %.2f)\n",

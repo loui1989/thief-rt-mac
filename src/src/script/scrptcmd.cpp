@@ -66,13 +66,22 @@
 static void script_test_message(char* arg)
 {
    // Munch trailing whitespace
-   for (char* s = arg + strlen(arg) - 1; s >= arg && isspace(*s); s++)
+   for (char* s = arg + strlen(arg) - 1; s >= arg && isspace(*s); s--)
       *s = '\0';
+
+   // <object> [message], "Test" for none
+   const char* pszMessage = "Test";
+   char* pSpace = strrchr(arg, ' ');
+   if (pSpace)
+   {
+      *pSpace = '\0';
+      pszMessage = pSpace + 1;
+   }
 
    AutoAppIPtr(ScriptMan);
    AutoAppIPtr_(EditTools,pTools);
 
-   sScrMsg * pMsg = new sScrMsg(pTools->GetObjNamed(arg),"Test");
+   sScrMsg * pMsg = new sScrMsg(atoi(arg) > 0 ? (ObjID)atoi(arg) : pTools->GetObjNamed(arg),pszMessage);
 
    pScriptMan->SendMessage(pMsg);
 

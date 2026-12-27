@@ -30,6 +30,9 @@ void DarkRenderSetUIFrame(const void *rgba, int width, int height);
 // (they are read again only when it changes); rgba null: gone now.
 void DarkRenderSetHudLayer(int slot, const void *rgba, int pw, int ph, float x, float y, float w, float h,
                            unsigned serial);
+// ... and one colour (0xAABBGGRR) over a part of the canvas, given as
+// fractions of it (a script's: the water it puts the player's head under)
+void DarkRenderSetHudFill(int slot, unsigned color, float left, float top, float right, float bottom);
 // the window's focus, gained or lost (the Remastered menus' "mute when not in focus")
 void DarkRenderSetFocusHook(void (*hook)(bool focused));
 // (a test run: the menus' page shown, for its log -- testdriver.h)

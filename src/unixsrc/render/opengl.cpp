@@ -3475,6 +3475,18 @@ void DarkRenderSetHudLayer(int slot, const void *rgba, int pw, int ph, float x, 
    l.dirty = true;
 }
 
+void DarkRenderSetHudFill(int slot, unsigned color, float left, float top, float right, float bottom)
+{
+   int x, y, w, h, dw, dh;
+   viewport(x, y, w, h);
+   window_drawable_size(dw, dh);
+   const float sx = g_clientWidth > 0 ? float(dw) / g_clientWidth : 1.0f;
+   const float sy = g_clientHeight > 0 ? float(dh) / g_clientHeight : 1.0f;
+   const uint8_t px[4] = {uint8_t(color), uint8_t(color >> 8), uint8_t(color >> 16), uint8_t(color >> 24)};
+   DarkRenderSetHudLayer(slot, px, 1, 1, (x + left * w) * sx, (y + top * h) * sy, (right - left) * w * sx,
+                         (bottom - top) * h * sy, color);
+}
+
 void DarkRenderSetFocusHook(void (*hook)(bool focused))
 {
    g_focusHook = hook;

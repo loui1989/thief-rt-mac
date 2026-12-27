@@ -117,6 +117,11 @@ public:
       // Setting velocities from scripts wants to be initially clear from the
       // effects of friction, so we break all contacts.  
       cPhysModel *pModel = g_PhysModels.GetActive(obj);
+      // (not while he pulls himself up a ledge: each part of him has a speed
+      // of its own then. The Tarnished Mirror's water sets the player's forty
+      // times a second, and he never got out of it.)
+      if (pModel && pModel->IsPlayer() && pModel->IsMantling())
+         return S_OK;
       if (pModel)
       {
          for (int i=0; i<pModel->NumSubModels(); i++)

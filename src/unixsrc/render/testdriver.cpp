@@ -319,6 +319,15 @@ void Tick(SDL_Window *w)
          s.resume = Clock::now() + std::chrono::milliseconds(150);
          return;
       }
+      if (verb == "look") {   // the mouse moved in play: look:dx,dy (pixels; up is less than 0)
+         SDL_Event e = {};
+         e.type = SDL_MOUSEMOTION;
+         e.motion.windowID = w ? SDL_GetWindowID(w) : 0;
+         sscanf(arg.c_str(), "%d,%d", &e.motion.xrel, &e.motion.yrel);
+         SDL_PushEvent(&e);
+         say("look", arg);
+         return;
+      }
       if (verb == "wheel") {   // the mouse wheel a notch: wheel:1 up, wheel:-1 down
          SDL_Event e = {};
          e.type = SDL_MOUSEWHEEL;

@@ -381,7 +381,7 @@ std::string line_rml(const sSubLine& line, bool& nonverbal)
 }
 
 //------------------------------------------------------------
-// Pictures over the view
+// Pictures over the view (the layer 0 is a script's fill: squirrelhost.cpp)
 //
 
 unsigned g_subSerial = 1;
@@ -421,7 +421,7 @@ void draw_subtitles(int dw, int dh)
       return;
    const float x = std::floor((dw - g_subW) * 0.5f);
    const float y = std::floor(dh * 0.86f - g_subH);
-   DarkRenderSetHudLayer(0, g_subPixels.data(), g_subW, g_subH, x, y, float(g_subW), float(g_subH), g_subSerial);
+   DarkRenderSetHudLayer(2, g_subPixels.data(), g_subW, g_subH, x, y, float(g_subW), float(g_subH), g_subSerial);
 }
 
 std::vector<uint8_t> g_reticlePixels;

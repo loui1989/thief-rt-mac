@@ -99,6 +99,9 @@
 #include <string>
 #include <vector>
 
+// (unixsrc/render/runtime.h)
+void DarkRenderSetHudFill(int slot, unsigned color, float left, float top, float right, float bottom);
+
 namespace
 {
 
@@ -157,12 +160,17 @@ struct cOverlayBitmap
 struct cOverlayItem
 {
    cOverlayItem() : bitmap(NULL), x(0), y(0), width(0), height(0),
-                    alpha(255), draw(false) {}
+                    alpha(255), draw(false), fillAlpha(255), fill(0) {}
    grs_bitmap* bitmap;
    grs_canvas canvas;
    int x, y, width, height, alpha;
    bool draw;
+   // filled with one see-through colour (FillTOverlay), nothing drawn on it
+   // since: not for the canvas, which has no see-through, but laid over it
+   int fillAlpha;
+   uint fill;
 };
+
 
 struct cQuestBinaryValue
 {
@@ -3120,6 +3128,7 @@ static void DrawOverlayBitmap(cOverlayBitmap* bitmap, int x, int y,
    if (!bitmap || !bitmap->resource) return;
    grs_bitmap* image = (grs_bitmap*)bitmap->resource->Lock();
    if (!image) return;
+   if (gOverlayUpdateItem) gOverlayUpdateItem->fillAlpha = 255;
    if (sourceWidth < 0) sourceWidth = image->w;
    if (sourceHeight < 0) sourceHeight = image->h;
    sourceX = ClampOverlayValue(sourceX, 0, image->w);
@@ -3314,12 +3323,14 @@ static SQInteger CallDarkOverlay(HSQUIRRELVM vm, const char* method)
    if (_stricmp(method, "DrawString") == 0)
    {
       std::string text = ArgumentString(vm, 0);
+      if (gOverlayUpdateItem) gOverlayUpdateItem->fillAlpha = 255;
       gr_string(&text[0], (int)ArgumentInteger(vm, 1),
                 (int)ArgumentInteger(vm, 2));
       sq_pushnull(vm); return 1;
    }
    if (_stricmp(method, "DrawLine") == 0)
    {
+      if (gOverlayUpdateItem) gOverlayUpdateItem->fillAlpha = 255;
       gr_int_line((int)ArgumentInteger(vm, 0), (int)ArgumentInteger(vm, 1),
                   (int)ArgumentInteger(vm, 2), (int)ArgumentInteger(vm, 3));
       sq_pushnull(vm); return 1;
@@ -3333,6 +3344,9 @@ static SQInteger CallDarkOverlay(HSQUIRRELVM vm, const char* method)
              grd_pal16_list && grd_pal16_list[0])
             color = grd_pal16_list[0][color & 255];
          gr_clear(color);
+         gOverlayUpdateItem->fill = (uint)color;
+         gOverlayUpdateItem->fillAlpha = color == 0 ? 0 :
+            ClampOverlayValue((int)ArgumentInteger(vm, 1, 255), 0, 255);
       }
       sq_pushnull(vm); return 1;
    }
@@ -3496,6 +3510,18 @@ void cNativeSquirrelModule::RenderOverlays()
    {
       cOverlayItem& item = gOverlayItems[i];
       if (!item.bitmap || !item.draw) continue;
+      if (item.fillAlpha < 255 && item.bitmap->type == BMT_FLAT16)
+      {
+         const int alpha = item.fillAlpha * item.alpha / 255;
+         const float w = grd_canvas->bm.w, h = grd_canvas->bm.h;
+         const uint c = item.fill;
+         const uint rgb = ((c >> 11) & 31) * 255 / 31 |
+            (((c >> 5) & 63) * 255 / 63) << 8 | ((c & 31) * 255 / 31) << 16;
+         if (alpha > 0 && w > 0 && h > 0)
+            DarkRenderSetHudFill(0, rgb | (uint)alpha << 24, item.x / w, item.y / h,
+                                 (item.x + item.width) / w, (item.y + item.height) / h);
+         continue;
+      }
       if (item.width == item.bitmap->w && item.height == item.bitmap->h)
          gr_bitmap(item.bitmap, item.x, item.y);
       else
