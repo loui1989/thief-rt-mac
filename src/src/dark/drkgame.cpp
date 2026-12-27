@@ -76,6 +76,7 @@
 #include <mnamprop.h>
 #include <mnumprop.h>
 #include <darkai.h>
+#include <aiprcore.h>
 #include <drkbook.h>
 #include <pgrpprop.h>
 #include <drkuires.h>
@@ -368,6 +369,13 @@ static int key_handler_id;
 // Game mode initialization
 //
 
+// (a creature dead or knocked out: pick.cpp's BodyInReach)
+extern BOOL (*g_PickIsBody)(ObjID obj);
+static BOOL pick_is_body(ObjID obj)
+{
+   return AIGetMode(obj) == kAIM_Dead;
+}
+
 void dark_start_gamemode(BOOL resuming)
 {
    LGadRoot* root = LGadCurrentRoot();
@@ -379,6 +387,7 @@ void dark_start_gamemode(BOOL resuming)
                 fix_make(grd_canvas->bm.h >> 1, 0),
                 head_focus_dist2_tol);
    PickSetCanvas();
+   g_PickIsBody = pick_is_body;
 
    DarkScriptChangeMode(resuming,FALSE);
    InvUIEnterMode(resuming); 
@@ -482,6 +491,25 @@ static void win_mission()
   AutoAppIPtr(QuestData);
   pQuestData->Set(MISSION_COMPLETE_VAR,1);
   UnwindToMissionLoop();
+}
+
+extern int g_PickReport;   // (pick.cpp)
+static void pick_report()
+{
+  fprintf(stderr, "Pick: what is in view and near, to pick:\n");
+  g_PickReport = 1;
+  ObjID me = PlayerObject();
+  const mxs_vector at = ObjPosGet(me)->loc.vec;
+  mxs_vector head;
+  PhysGetSubModLocation(me, 0, &head);
+  Location from, to, hit;
+  MakeLocationFromVector(&from, &at);
+  mxs_vector down = at;
+  down.z -= 20;
+  MakeLocationFromVector(&to, &down);
+  ComputeCellForLocation(&from);
+  const BOOL floor = PortalRaycast(&from, &to, &hit, 0);
+  fprintf(stderr, "Pick: you at (%.2f %.2f %.2f), head %.2f, floor %.2f\n", at.x, at.y, at.z, head.z, floor ? hit.vec.z : -999.0f);
 }
 
 // (to test what comes after: death as in play, by way of the damage model)
@@ -1802,6 +1830,7 @@ static Command drk_ui_keys[] =
    { "toggle_overlay",  FUNC_INT, drkgame_OverlayToggle, "takes which to toggle" },
    { "dark_version",  FUNC_VOID, do_version, "Display version in game mode." },
    { "win_mission", FUNC_VOID, win_mission, "Win the mission", HK_GAME_MODE },
+   { "pick_report", FUNC_VOID, pick_report, "What near you can be picked up or used, and why the rest cannot (thief.log)", HK_GAME_MODE },
    { "die", FUNC_VOID, die, "Kill the player", HK_GAME_MODE },
 };
 

@@ -15,6 +15,7 @@
 
 #include <r3d.h>
 #include <math.h>
+#include <stdio.h>
 #include <g2.h>
 #include <config.h>
 #include <mprintf.h>
@@ -156,6 +157,31 @@ static void GetUnclippedBBox(ObjID obj, fix *mn, fix *mx)
 
 // Lower weights are stronger.
 
+// A body on the floor (the game says which are: g_PickIsBody) is in reach by
+// its nearest part, too. Creatures are to be picked within a foot of their
+// middle, less their size; with Thief 2's elliptic_pick_mod -- the
+// Remastered's dark.cfg has it, Thief Gold's had not -- a body's middle was
+// never as near as that from standing, only crouched. body_pick_dist: how
+// near, in feet from the eye (standing, 5.6 above the floor); 0 leaves it.
+BOOL (*g_PickIsBody)(ObjID obj) = NULL;
+static float g_BodyPickDist = 5.25f;
+
+static BOOL BodyInReach(ObjID obj)
+{
+   mxs_vector bmin, bmax;
+   if (!g_PickIsBody || g_BodyPickDist <= 0 || !g_PickIsBody(obj) ||
+       ObjGetFavoriteBBox(obj, &bmin, &bmax) != OBJ_BBOX_TYPE_WORLD)
+      return FALSE;
+   float d2 = 0;
+   for (int i = 0; i < 3; ++i)
+   {
+      const float e = g_CamVec.el[i];
+      const float off = e < bmin.el[i] ? bmin.el[i] - e : e > bmax.el[i] ? e - bmax.el[i] : 0;
+      d2 += off * off;
+   }
+   return d2 <= g_BodyPickDist * g_BodyPickDist;
+}
+
 float Weight(ObjID obj)
 {
    float fWeight = 0.0;
@@ -181,7 +207,12 @@ float Weight(ObjID obj)
    float fObjMaxDist = 0.0; 
    if (g_pPickDistProp->Get(obj,&fObjMaxDist)
        && fCenterDist > fObjMaxDist)
-      return kPickInfinity; 
+   {
+      if (!BodyInReach(obj))
+         return kPickInfinity; 
+      // (anything else in reach there comes first: a purse, an arrow in it)
+      fWeight = 2.0;
+   }
       
    GetUnclippedBBox(obj, mn, mx);
 
@@ -209,7 +240,7 @@ float Weight(ObjID obj)
    float fDX2 = (dist[RIGHT] - dist[LEFT]) / (dist[RIGHT] + dist[LEFT]);
    float fDY2 = (dist[BOTTOM] - dist[TOP]) / (dist[BOTTOM] + dist[TOP]);
 
-   fWeight = fDX2 * fDX2 + fDY2 * fDY2;
+   fWeight += fDX2 * fDX2 + fDY2 * fDY2;
 
    // Throwing in the fudge term here ensures that all of our
    // calculations vary with screen resolution in the same way.
@@ -228,9 +259,38 @@ float Weight(ObjID obj)
 ///////////////////////////////////////////////////////////
 
 // Call this for every pickable object you render.
+// (the console's pick_report: how each object weighed in the next frame was
+// taken, on thief.log)
+int g_PickReport = 0;
+
+static void Report(ObjID obj, float weight)
+{
+   Position *pos = ObjPosGet(obj);
+   mxs_vector bmin, bmax;
+   fix mn[2], mx[2];
+   float most = 0;
+   const int type = ObjGetFavoriteBBox(obj, &bmin, &bmax);
+   GetUnclippedBBox(obj, mn, mx);
+   const BOOL own = g_pPickDistProp->Get(obj, &most);
+   const float away = mx_dist_vec(&pos->loc.vec, &g_CamVec);
+   mxs_vector lower = pos->loc.vec;
+   lower.z += (lower.z - g_CamVec.z) * g_EllipticPickMod;
+   if (away < 20)
+      fprintf(stderr, "Pick: object %d at (%.2f %.2f %.2f), eye (%.2f %.2f %.2f): %.2f ft, %.2f as weighed, less radius %.2f "
+              "= %.2f of %.2f%s; box %d (%.1f %.1f %.1f)-(%.1f %.1f %.1f) on screen %.0f,%.0f-%.0f,%.0f, aim %.0f,%.0f: %s\n",
+              obj, pos->loc.vec.x, pos->loc.vec.y, pos->loc.vec.z, g_CamVec.x, g_CamVec.y, g_CamVec.z, away,
+              mx_dist_vec(&lower, &g_CamVec), ObjGetRadius(obj), mx_dist_vec(&lower, &g_CamVec) - ObjGetRadius(obj),
+              own ? most : sqrtf(g_fMaxDistSquared), own ? " (its own)" : "", type,
+              bmin.x, bmin.y, bmin.z, bmax.x, bmax.y, bmax.z,
+              TO_FLOAT(mn[0]), TO_FLOAT(mn[1]), TO_FLOAT(mx[0]), TO_FLOAT(mx[1]), TO_FLOAT(g_FocusX), TO_FLOAT(g_FocusY),
+              weight < kPickInfinity ? "can be picked" : "no");
+}
+
 ObjID PickWeighObject(ObjID obj)
 {
    float fNewPickWeight = Weight(obj);
+   if (g_PickReport == 2)
+      Report(obj, fNewPickWeight);
    if (fNewPickWeight < g_BestPickWeight)
    {
       g_BestPickWeight = fNewPickWeight;
@@ -265,6 +325,7 @@ void PickFrameUpdate()
 {
    g_BestPickWeight = kPickInfinity;
    g_PickCurrentObj = OBJ_NULL;
+   g_PickReport = g_PickReport == 1 ? 2 : 0;
 
    // Is it too restrictive to hard-code the player camera here?
    // (vs. any Position, say?)
@@ -330,6 +391,7 @@ void PickInit()
    g_pPickBiasProp = CreateFloatProperty(&PickBiasDesc,kPropertyImplVerySparse);
    g_pPickDistProp = CreateFloatProperty(&PickDistDesc,kPropertyImplVerySparse);
    config_get_float("elliptic_pick_mod",&g_EllipticPickMod);
+   config_get_float("body_pick_dist",&g_BodyPickDist);
 }
 
 ///////////////////////////////////////////////////////////
