@@ -8,6 +8,8 @@
 //
 //
 
+#include <stdio.h>
+
 #include <lg.h>
 #include <appagg.h>
 #include <cfgdbg.h>
@@ -59,11 +61,17 @@ cAIConversor::~cAIConversor()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-cAIConversation::cAIConversation(ObjID conversationID):
+static_assert(kAIConvActors == kAICA_Num, "Conversation actors");
+
+cAIConversation::cAIConversation(ObjID conversationID, int step, const int *pActions):
    m_objID(conversationID),
-   m_step(-1),
+   m_step(step - 1),
+   m_begun(FALSE),
+   m_resuming(pActions != NULL),
    m_flags(0)
 {
+   for (int a = 0; a < kAICA_Num; a++)
+      m_resume[a] = pActions ? pActions[a] : 0;
    ObjID objID;
    cAIConversor *pConversor;
    int actorIDs[kAICA_Num];
@@ -78,6 +86,13 @@ cAIConversation::cAIConversation(ObjID conversationID):
 
    // Figure out number of steps in the conversation
    for (m_numSteps=0; (m_numSteps<kAIMaxConvSteps-1) && (m_pConversationDesc->GetActor(m_numSteps, 0) != kAICA_None); m_numSteps++);
+
+   // (a step it has not got: from the start)
+   if (step > 0 && step >= m_numSteps)
+   {
+      m_step = -1;
+      m_resuming = FALSE;
+   }
 
    AutoAppIPtr(AIManager);
    cAutoIPtr<IAIConversationManager> pConversationManager = pAIManager->GetConversationManager();
@@ -267,8 +282,19 @@ int cAIConversation::StartActions(int step)
             }
          }
          Assert_(nCopied == nActions);
+         // (picked up from a saved game: from where it was, or not at all)
+         int first = 0;
+         if (m_resuming)
+            first = pConversor->m_actorID >= 0 && pConversor->m_actorID < kAICA_Num
+                       ? m_resume[pConversor->m_actorID] : -1;
+         if (first < 0 || first >= nActions)
+         {
+            free(pActions);
+            pConversorNode = pConversorNode->GetNext();
+            continue;
+         }
          // hand off action array to conversor
-         pConversor->m_pAbility->NewActions(pActions, nActions);
+         pConversor->m_pAbility->NewActions(pActions, nActions, first);
          count += nActions;
       }
       pConversorNode = pConversorNode->GetNext();
@@ -290,7 +316,19 @@ void cAIConversation::StartNextStep(void)
    Assert_(m_step<=kAIMaxConvSteps-1);
    if (m_step == m_numSteps)
       return;
-   StartActions(m_step);
+   m_begun = TRUE;
+   fprintf(stderr, "Conversation %d: step %d of %d%s\n", m_objID, m_step, m_numSteps, m_resuming ? ", picked up" : "");
+   const BOOL resuming = m_resuming;
+   const int started = StartActions(m_step);
+   m_resuming = FALSE;
+   // (a saved game's step with nothing of it left to do: on to the next)
+   if (resuming && started == 0)
+   {
+      if (m_step < m_numSteps - 1)
+         StartNextStep();
+      else
+         m_flags |= kAIConversationKillMe;
+   }
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -319,6 +357,35 @@ STDMETHODIMP_(void) cAIConversation::Frame(void)
 {
    if (m_flags&kAIConversationKillMe)
       End();
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+STDMETHODIMP_(BOOL) cAIConversation::GetPlace(int *pStep, int *pActions)
+{
+   if (m_flags & (kAIConversationKillMe | kAIConversationDying | kAIConversationAlertBreakOut))
+      return FALSE;
+   // (one whose actors were taken by another since, or by the same one begun
+   // again, never ends and never goes on: not a conversation to come back to)
+   for (cAIConversorNode *pNode = m_conversors.GetFirst(); pNode != NULL; pNode = pNode->GetNext())
+      if (!pNode->item->m_pAbility || !pNode->item->m_pAbility->IsIn(this))
+         return FALSE;
+   if (!m_begun)
+   {
+      // still getting to it: as it was to begin
+      *pStep = m_step + 1;
+      for (int a = 0; a < kAICA_Num; a++)
+         pActions[a] = m_resuming ? m_resume[a] : 0;
+      return TRUE;
+   }
+   *pStep = m_step;
+   for (int a = 0; a < kAICA_Num; a++)
+   {
+      cAIConversor *pConversor;
+      pActions[a] = FindConversor(a, &pConversor) && pConversor->m_pAbility
+                       ? pConversor->m_pAbility->GetResumeAction() : -1;
+   }
+   return TRUE;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -360,7 +427,7 @@ STDMETHODIMP_(void) cAIConversation::OnStateChange(int actorID, eAIConverseState
    switch (newState)
    {
    case kAIConvStarted:
-      if (m_step == -1)
+      if (!m_begun)
       {
          // start the first step
          if (ReadyToStart())

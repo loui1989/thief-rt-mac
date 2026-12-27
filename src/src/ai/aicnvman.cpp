@@ -8,6 +8,8 @@
 //
 //
 
+#include <stdio.h>
+
 #include <lg.h>
 #include <dlist.h>
 #include <dlisttem.h>
@@ -87,13 +89,20 @@ BOOL cAIConversationManager::CheckActors(ObjID conversationID)
 
 STDMETHODIMP_(BOOL) cAIConversationManager::Start(ObjID conversationID)
 {
+   return StartAt(conversationID, 0, NULL);
+}
+
+///////////////////////////////////////
+
+BOOL cAIConversationManager::StartAt(ObjID conversationID, int step, const int *pActions)
+{
    if (!CheckActors(conversationID))
    {
       Warning(("Can't start conversation %d: unfilled actor slots\n", conversationID));
       return FALSE;
    }
    // create a new conversation and add to list
-   IAIConversation *pConversation = new cAIConversation(conversationID);
+   IAIConversation *pConversation = new cAIConversation(conversationID, step, pActions);
    cConversationNode *pConversationNode = new cConversationNode;
    pConversationNode->item = pConversation;
    m_convList.Append(pConversationNode);
@@ -294,8 +303,77 @@ BOOL cAIConversationManager::HasConversation(ObjID convObj)
 
 ///////////////////////////////////////
 
+// Where each conversation is, in a block of its own: which step, and each
+// actor's place in it. The block above says only which conversations to start
+// over, and of those only the ones a mission's author marked so
+// (SaveConversation) -- others were dropped, their guards never to go on
+// their rounds after. Written still, for an older version of the game.
+static TagFileTag g_AIConversePlaceTag        = { "AICONVPLACE" };
+static TagVersion g_AIConversePlaceTagVersion = { 1, 0 };
+
+void cAIConversationManager::SavePlaces(ITagFile *pTagFile)
+{
+   TagVersion v = g_AIConversePlaceTagVersion;
+   if (pTagFile->OpenBlock(&g_AIConversePlaceTag, &v) != S_OK)
+      return;
+
+   int step, actions[kAIConvActors];
+   unsigned n = 0;
+   cConversationNode *pNode;
+   for (pNode = m_convList.GetFirst(); pNode != NULL; pNode = pNode->GetNext())
+      if (pNode->item->GetPlace(&step, actions))
+         ++n;
+   AITagMove(pTagFile, &n);
+   for (pNode = m_convList.GetFirst(); pNode != NULL; pNode = pNode->GetNext())
+      if (pNode->item->GetPlace(&step, actions))
+      {
+         ObjID obj = pNode->item->GetConversationID();
+         AITagMove(pTagFile, &obj);
+         AITagMove(pTagFile, &step);
+         for (int a = 0; a < kAIConvActors; a++)
+            AITagMove(pTagFile, &actions[a]);
+         fprintf(stderr, "Conversation %d saved at step %d (its actors at %d %d %d %d %d %d)\n", obj, step,
+                 actions[0], actions[1], actions[2], actions[3], actions[4], actions[5]);
+      }
+   pTagFile->CloseBlock();
+}
+
+///////////////////////////////////////
+
+BOOL cAIConversationManager::LoadPlaces(ITagFile *pTagFile)
+{
+   TagVersion v = g_AIConversePlaceTagVersion;
+   if (pTagFile->OpenBlock(&g_AIConversePlaceTag, &v) != S_OK)
+      return FALSE;   // (a save from before it, a mission)
+   if (v.major != g_AIConversePlaceTagVersion.major)
+   {
+      pTagFile->CloseBlock();
+      return FALSE;
+   }
+   unsigned n = 0;
+   AITagMove(pTagFile, &n);
+   for (unsigned i = 0; i < n; i++)
+   {
+      ObjID obj = OBJ_NULL;
+      int step = 0, actions[kAIConvActors];
+      AITagMove(pTagFile, &obj);
+      AITagMove(pTagFile, &step);
+      for (int a = 0; a < kAIConvActors; a++)
+         AITagMove(pTagFile, &actions[a]);
+      const BOOL on = !HasConversation(obj) && StartAt(obj, step, actions);
+      fprintf(stderr, "Conversation %d goes on from step %d (its actors from %d %d %d %d %d %d)%s\n", obj, step,
+              actions[0], actions[1], actions[2], actions[3], actions[4], actions[5], on ? "" : ": no");
+   }
+   pTagFile->CloseBlock();
+   return TRUE;
+}
+
+///////////////////////////////////////
+
 STDMETHODIMP_(void) cAIConversationManager::Save(ITagFile *pTagFile)
 {
+   SavePlaces(pTagFile);
+
    if (!OpenConverseTagFile(pTagFile))
       return;
 
@@ -322,6 +400,9 @@ STDMETHODIMP_(void) cAIConversationManager::Save(ITagFile *pTagFile)
 
 STDMETHODIMP_(void) cAIConversationManager::Load(ITagFile *pTagFile)
 {
+   if (LoadPlaces(pTagFile))
+      return;
+
    if (!OpenConverseTagFile(pTagFile))
       return;
 

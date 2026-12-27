@@ -125,6 +125,8 @@ STDMETHODIMP_(void) cAIConverse::Init()
    m_pConversation = NULL;
    m_pActionScript = NULL;
    m_nActions = 0;
+   m_nFirst = 0;
+   m_hSchema = SCH_HANDLE_NULL;
    m_pCurrentAction = NULL;
    m_priority = kAIP_Low;
    m_state = kAIConvNotStarted;
@@ -262,7 +264,7 @@ STDMETHODIMP cAIConverse::SuggestActions(cAIGoal * pGoal, const cAIActions & pre
    {
       ConfigSpew("ConvActor", ("Actor %d (obj %d) creating new pseudo script action\n", m_actorID, m_pAIState->GetID()));
       cAIPsdScrAction *pAction = CreatePsdScrAction();
-      pAction->Set(m_pActionScript, m_nActions, 0);
+      pAction->Set(m_pActionScript, m_nActions, m_nFirst);
       pNew->Append(pAction);
       if (m_pCurrentAction != NULL)
          m_pCurrentAction->Release();
@@ -302,7 +304,7 @@ STDMETHODIMP_(void) cAIConverse::Start(IAIConversation *pConversation, int actor
 
 ///////////////////////////////////////
 
-STDMETHODIMP_(void) cAIConverse::NewActions(sAIPsdScrAct *pActions, unsigned nActions)
+STDMETHODIMP_(void) cAIConverse::NewActions(sAIPsdScrAct *pActions, unsigned nActions, unsigned nFirst)
 {
    ConfigSpew("ConvActor", ("Actor %d (obj %d) %d new actions\n", m_actorID, m_pAIState->GetID(), nActions));
    m_hSchema = SCH_HANDLE_NULL;
@@ -310,6 +312,7 @@ STDMETHODIMP_(void) cAIConverse::NewActions(sAIPsdScrAct *pActions, unsigned nAc
       free(m_pActionScript);
    m_pActionScript = pActions;
    m_nActions = nActions;
+   m_nFirst = nFirst < nActions ? nFirst : 0;
    SignalAction();
 }
 
@@ -333,6 +336,36 @@ STDMETHODIMP_(int) cAIConverse::GetCurrentAction(void)
       return -1;
    Assert_(m_pActionScript != NULL);
    return ((cAIPsdScrAction*)m_pCurrentAction)->GetCurrentStep();
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(BOOL) cAIConverse::IsIn(IAIConversation *pConversation)
+{
+   return m_pConversation == pConversation;
+}
+
+///////////////////////////////////////
+
+STDMETHODIMP_(int) cAIConverse::GetResumeAction(void)
+{
+   if (m_pActionScript == NULL)
+      return -1;
+   int at = m_nFirst;
+   if (m_pCurrentAction != NULL)
+   {
+      at = ((cAIPsdScrAction*)m_pCurrentAction)->GetCurrentStep();
+      // a line starts and the actions go on (gestures, a wait) as it is
+      // spoken: from the line, then
+      if (m_hSchema != SCH_HANDLE_NULL)
+         for (int i = at < (int)m_nActions ? at : (int)m_nActions - 1; i >= (int)m_nFirst; --i)
+            if (m_pActionScript[i].type == kAIPS_Play && m_pActionScript[i].GetArg(0))
+            {
+               at = i;
+               break;
+            }
+   }
+   return at < (int)m_nActions ? at : -1;
 }
 
 ///////////////////////////////////////

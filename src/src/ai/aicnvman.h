@@ -63,6 +63,9 @@ public:
 protected:
    unsigned NumSavableConversations();
    BOOL HasConversation(ObjID convObj);
+   BOOL StartAt(ObjID conversationID, int step, const int *pActions);
+   void SavePlaces(ITagFile *pTagFile);
+   BOOL LoadPlaces(ITagFile *pTagFile);
 
 private:
    BOOL CheckActors(ObjID conversationID);

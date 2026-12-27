@@ -63,10 +63,12 @@ public:
 
    // Conversation manager communication
    STDMETHOD_(void, Start)(IAIConversation *pConversation, int actorID);
-   STDMETHOD_(void, NewActions)(sAIPsdScrAct *pAction, unsigned nActions);
+   STDMETHOD_(void, NewActions)(sAIPsdScrAct *pAction, unsigned nActions, unsigned nFirst = 0);
    STDMETHOD_(void, Terminate)(void);
    STDMETHOD_(void, SetPriority)(eAIPriority priority);
    STDMETHOD_(int, GetCurrentAction)(void);
+   STDMETHOD_(int, GetResumeAction)(void);
+   STDMETHOD_(BOOL, IsIn)(IAIConversation *pConversation);
 
    // Update the status of the current goal
    STDMETHOD_(eAIResult, UpdateGoal)(cAIGoal *);
@@ -84,6 +86,7 @@ private:
    IAIConversation *m_pConversation;
    sAIPsdScrAct* m_pActionScript;      // current actions to do
    unsigned m_nActions;                // number of actions
+   unsigned m_nFirst;                  // the one to begin with
    int m_actorID;                      // what actor I am 
    IAIAction* m_pCurrentAction;
    int m_hSchema;                      // if speaking, current schema handle

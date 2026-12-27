@@ -33,18 +33,27 @@ typedef struct sAIPsdScrAct sAIPsdScrAct;
 DECLARE_INTERFACE_(IAIConverse, IUnknown)
 {
    STDMETHOD_(void, Start)(THIS_ IAIConversation *pConversation, int actorID) PURE;
-   STDMETHOD_(void, NewActions)(THIS_ sAIPsdScrAct *pAction, unsigned nActions) PURE;
+   // (nFirst: the one to begin with, a conversation picked up from a saved game)
+   STDMETHOD_(void, NewActions)(THIS_ sAIPsdScrAct *pAction, unsigned nActions, unsigned nFirst = 0) PURE;
    STDMETHOD_(void, Terminate)(THIS) PURE;
    STDMETHOD_(void, OnSpeechStart)(int hSchema) PURE;
    STDMETHOD_(void, OnSpeechEnd)(int hSchema) PURE;
    STDMETHOD_(void, SetPriority)(eAIPriority priority) PURE;
    STDMETHOD_(int, GetCurrentAction)(void) PURE;
+   // which of its actions a saved game would pick up from: the one under way,
+   // or the line still being spoken; -1 if it has none left in this step
+   STDMETHOD_(int, GetResumeAction)(void) PURE;
+
+   // Is it this conversation the AI is in (and not one begun since, or none)
+   STDMETHOD_(BOOL, IsIn)(IAIConversation *pConversation) PURE;
 };
 
 ////////////////////////////////////
 //
 // Conversations - one for each active conversation
 //
+
+#define kAIConvActors 6     // (kAICA_Num, aicnvrse.h)
 
 enum eAIConverseState
 {
@@ -67,6 +76,10 @@ DECLARE_INTERFACE_(IAIConversation, IUnknown)
    STDMETHOD_(void, Frame)(THIS) PURE;
 
    STDMETHOD_(ObjID, GetConversationID)(THIS) PURE;
+
+   // where it is, for a saved game: its step, and each actor's place in it
+   // (kAIConvActors of them, GetResumeAction's); FALSE if it is on its way out
+   STDMETHOD_(BOOL, GetPlace)(THIS_ int *pStep, int *pActions) PURE;
 };
 
 /////////////////////////////////////

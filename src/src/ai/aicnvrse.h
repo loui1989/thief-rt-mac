@@ -120,19 +120,25 @@ enum eAIConversationFlags
 class cAIConversation: public cCTUnaggregated<IAIConversation, &IID_IAIConversation, kCTU_Default>
 {
 public:
-   cAIConversation(ObjID conversationID);
+   // (from a step on, and in it each actor from an action of its own, -1 none:
+   // a saved game's, GetPlace)
+   cAIConversation(ObjID conversationID, int step = 0, const int *pActions = NULL);
    ~cAIConversation();
 
    STDMETHOD_(void, Frame)(void);
    STDMETHOD_(void, OnStateChange)(int actorID, eAIConverseState newState, eAIConverseState oldState);
    STDMETHOD_(void, OnAlertness)(eAIAwareLevel awareness);
    STDMETHOD_(ObjID, GetConversationID)(void) {return m_objID;}
+   STDMETHOD_(BOOL, GetPlace)(int *pStep, int *pActions);
 
 private:
    int m_flags;
    ObjID m_objID;                               // the conversation object
    int m_step;                                  // current step in the conversation
    int m_numSteps;                              // total number of steps in conversation
+   BOOL m_begun;                                // its first step has been started
+   BOOL m_resuming;                             // ... which is a saved game's: m_resume
+   int m_resume[kAICA_Num];                     // each actor's first action in it, -1 none
    cAIConversationDesc* m_pConversationDesc;    // the conversation description
    cAIConversorList m_conversors;                 // list of all conversors
    
