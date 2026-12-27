@@ -49,6 +49,9 @@ void SetCanvas(const void *pixels, int width, int height, int rowBytes,
                int depth, const uint8_t *palette, bool scene,
                const Rect &viewport);
 // runtime.h's DarkRenderSetHudLayer, for the path tracer
+// a script has its own water over the player's eyes (DarkRenderSetHudFill):
+// said each frame of it
+void SetScriptWater();
 void SetHudLayer(int slot, const void *rgba, int pw, int ph, float x, float y, float w, float h,
                  unsigned serial);
 // Draws the frame. drawable: the whole window in pixels.

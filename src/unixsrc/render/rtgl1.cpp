@@ -1754,6 +1754,7 @@ float g_noteOriginal = -1, g_noteTraced = -1;
 uint32_t g_noteFrame = 0;   // when the light gem last read the traced light
 // The eyes getting used to the dark: stops of exposure gained, now (draw_frame)
 float g_darkAdapted = 0.0f;
+double g_scriptWaterAt = -1.0;       // when last a script's water was over his eyes (SetScriptWater)
 float g_underwaterLifted = 0.0f;   // stops, eased in and out (update_dark_adapt)
 // a Thief 2 mission's sun (RenderRTSun): where it is, its colour and brightness
 struct Sun { bool on = false; float to[3] = {0, 0, 1}; float rgb[3] = {1, 1, 1}; float bright = 0; } g_sun;
@@ -6813,7 +6814,11 @@ void update_dark_adapt(bool sceneDrawn)
    s_t = now;
    // under water: brighter for play, over half a second each way
    {
-      const float target = g_underwater && g_worldValid ? g_cfg.underwaterLift : 0.0f;
+      // (a script's water, a colour laid over the view, the more: over a pit
+      // as dark as The Tarnished Mirror's, the colour was all there was to see)
+      const bool scripts = g_scriptWaterAt >= 0 && now_seconds() - g_scriptWaterAt < 0.2;
+      const float lift = g_cfg.underwaterLift > 0.0f ? g_cfg.underwaterLift + (scripts ? 1.0f : 0.0f) : 0.0f;
+      const float target = (g_underwater || scripts) && g_worldValid ? lift : 0.0f;
       g_underwaterLifted += (target - g_underwaterLifted) * (1.0f - std::exp(-dt / 0.5f));
    }
    if (g_cfg.darkAdapt <= 0 || !g_worldValid) {
@@ -7484,6 +7489,8 @@ void Present(int drawableWidth, int drawableHeight, bool vsync)
    draw_frame(scene);
    g_canvas.valid = false;
 }
+
+void SetScriptWater() { g_scriptWaterAt = now_seconds(); }
 
 void SetHudLayer(int slot, const void *rgba, int pw, int ph, float x, float y, float w, float h,
                  unsigned serial)

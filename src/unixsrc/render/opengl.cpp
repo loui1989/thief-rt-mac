@@ -3482,9 +3482,18 @@ void DarkRenderSetHudFill(int slot, unsigned color, float left, float top, float
    window_drawable_size(dw, dh);
    const float sx = g_clientWidth > 0 ? float(dw) / g_clientWidth : 1.0f;
    const float sy = g_clientHeight > 0 ? float(dh) / g_clientHeight : 1.0f;
-   const uint8_t px[4] = {uint8_t(color), uint8_t(color >> 8), uint8_t(color >> 16), uint8_t(color >> 24)};
+   uint8_t px[4] = {uint8_t(color), uint8_t(color >> 8), uint8_t(color >> 16), uint8_t(color >> 24)};
+#ifdef DARK_RT
+   // (over the whole view, and thin: water. The path tracer's dark is darker
+   // than the lightmaps' the colour was chosen over: less of it, and the eyes
+   // opened as under any water)
+   if (g_rt && px[3] < 128 && (right - left) * (bottom - top) > 0.9f) {
+      px[3] = uint8_t(px[3] * 0.4f + 0.5f);
+      darkrt::SetScriptWater();
+   }
+#endif
    DarkRenderSetHudLayer(slot, px, 1, 1, (x + left * w) * sx, (y + top * h) * sy, (right - left) * w * sx,
-                         (bottom - top) * h * sy, color);
+                         (bottom - top) * h * sy, color ^ (unsigned(px[3]) << 24));
 }
 
 void DarkRenderSetFocusHook(void (*hook)(bool focused))
