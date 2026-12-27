@@ -1299,6 +1299,10 @@ IB_var g_gen_ib_vars[] = {
 #ifdef THIEF2_GAME
    {"gamepad_radial", "0", 0, GamepadRadialProc, NULL, NULL},
    {"inv_wheel", "0", 0, InvWheelProc, NULL, NULL},
+   // (the Remastered's Z, X and V, a wheel each: this one has them all)
+   {"action_wheel_toggle_weapon", "0", 0, InvWheelProc, NULL, NULL},
+   {"action_wheel_toggle_tool", "0", 0, InvWheelProc, NULL, NULL},
+   {"action_wheel_toggle_item", "0", 0, InvWheelProc, NULL, NULL},
 #endif
 
    {"mturn", "0", 0, MTurnProc, NULL, NULL},

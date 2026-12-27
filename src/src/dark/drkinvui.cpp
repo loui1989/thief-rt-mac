@@ -673,7 +673,9 @@ static void abort_frob(int which)
 // SELECT OBJECT COMMAND
 //
 
-static void select_command(char* arg)
+static void clear_selection_internal(eWhichInvObj sel);
+
+static void select_or_toggle(char* arg, BOOL toggle)
 {
    // blast trailing whitespace
    char* s = arg + strlen(arg) - 1;
@@ -722,8 +724,18 @@ static void select_command(char* arg)
       eWhichInvObj which = weapon ? kCurrentWeapon : kCurrentItem;
       fprintf(stderr, "inv_select %s: object %d (inventory type %d)\n", arg, select,
               (int)pInventory->GetType(select));
-      set_expiration(which);
       const BOOL was_selected = select == pInventory->Selection(which);
+      // The same key again puts it away: a weapon that is in hand (one only
+      // chosen, not drawn, is drawn instead), an item that is on show
+      if (toggle && was_selected &&
+          (weapon ? pInventory->WieldedObj() == select && gWeaponStartTime == NO_START_TIME &&
+                       PlayerGetMode() != kPlayerModeUnarmed
+                  : !is_expired(which) && gItemStartTime == NO_START_TIME))
+      {
+         clear_selection_internal(which);
+         return;
+      }
+      set_expiration(which);
       if (!was_selected)
       {
          abort_frob(which);
@@ -773,6 +785,18 @@ static void select_command(char* arg)
          }
       }
    }
+}
+
+
+static void select_command(char* arg)
+{
+   select_or_toggle(arg, FALSE);
+}
+
+// Thief Gold Remastered's number and F keys (its dark.bnd)
+static void toggle_select_command(char* arg)
+{
+   select_or_toggle(arg, TRUE);
 }
 
 
@@ -1265,6 +1289,7 @@ static Command commands[] =
    { "gamepad_cycle_weapon", FUNC_INT, gamepad_cycle_weapon_command, "advance gamepad weapon selection, including empty", HK_GAME_MODE },
    { "gamepad_cycle_item", FUNC_INT, gamepad_cycle_item_command, "advance gamepad item selection, including empty", HK_GAME_MODE },
    { "inv_select", FUNC_STRING, select_command, "Select an inventory object by name (or archetype name)", HK_GAME_MODE },
+   { "inv_toggle_select", FUNC_STRING, toggle_select_command, "Select an inventory object by name (or archetype name), or put it away", HK_GAME_MODE },
    { "loot_select", FUNC_VOID, select_loot_command, "Select loot in inventory", HK_GAME_MODE },
    { "drop_item", FUNC_VOID, drop_command, "Drop (actually, throw) your currently selected item", HK_GAME_MODE },
    { "gamepad_drop_item", FUNC_VOID, gamepad_drop_item_command, "Drop the selected item regardless of HUD timeout", HK_GAME_MODE },

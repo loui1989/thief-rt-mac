@@ -311,6 +311,7 @@ IB_var g_drk_ib_vars[] = {
    {"use_weapon", "0", 0, UseWeaponOrItemProc, NULL, NULL},
    {"use_item", "0", 0, UseWeaponOrItemProc, NULL, NULL},
    {"inv_select", "0", 0, InvSelectProc, NULL, NULL},
+   {"inv_toggle_select", "0", 0, InvSelectProc, NULL, NULL},   // (the Remastered's)
 
    {"jumpblock", "0",  0, JumpBlockProc, NULL, NULL},
    {"zoominsome", "0", 0, EyeZoomInProc, NULL, NULL},
