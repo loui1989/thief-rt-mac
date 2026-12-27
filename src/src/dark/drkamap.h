@@ -63,5 +63,12 @@ EXTERN void DarkAutomapSetLocationVisited( int page, int location );
 EXTERN BOOL DarkAutomapPageRange(int* minPage, int* maxPage);
 EXTERN int DarkAutomapPlayerPage(void);
 EXTERN BOOL DarkAutomapPicture(int page, int* w, int* h, unsigned int** pixels);
+// ... and the notes on them: a note's page, its place on it (in the classic
+// page's 552 x 360: the middle of its top edge) and its text (127 at most)
+EXTERN int DarkAutomapNoteCount(void);
+EXTERN BOOL DarkAutomapNoteGet(int note, int* page, int* x, int* y, const char** text);
+EXTERN int DarkAutomapNoteAdd(int page, int x, int y, const char* text);
+EXTERN void DarkAutomapNoteText(int note, const char* text);
+EXTERN void DarkAutomapNoteDelete(int note);
 
 #endif // __DRKAMAP_H

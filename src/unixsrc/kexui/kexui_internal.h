@@ -58,5 +58,10 @@ void RegisterBindFunctions();
 
 // <kex_movie> (kexui_movie.cpp)
 void RegisterMovieElement();
+// the map's notes: a key while one is written, the pad's buttons for them
+bool MapNoteKey(int key, bool shift);
+bool MapNotePad(bool clear);
+// (kexui.cpp)
+void MousePosition(int &x, int &y);
 
 } // namespace kexui

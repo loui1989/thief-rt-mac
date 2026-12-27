@@ -186,6 +186,18 @@ void ThiefSetShopSelection(int objid, const char *name, const char *description)
 // its picture (RGBA, not premultiplied; copied)
 void ThiefSetMapPages(int current, int count);
 void ThiefSetMapPicture(const uint32_t *rgba, int w, int h);
+// The notes on it (the game keeps them): places in the classic page's 552 x
+// 360, the middle of a note's top edge; the page the game's number.
+struct MapNoteHooks
+{
+   int (*count)(void) = nullptr;
+   int (*get)(int note, int *page, int *x, int *y, const char **text) = nullptr;
+   int (*add)(int page, int x, int y, const char *text) = nullptr;   // (its number)
+   void (*text)(int note, const char *text) = nullptr;
+   void (*remove)(int note) = nullptr;
+};
+void SetMapNoteHooks(const MapNoteHooks &hooks);
+void ThiefSetMapNotesPage(int page);
 
 // An item's picture (<shop_model objid=...>): drawn by the game into rgba
 // (w x h, RGBA premultiplied, alpha 0 where nothing is), turned by angle

@@ -38,6 +38,8 @@
 #include <palmgr.h>
 #include <mprintf.h>
 #include <fonrstyp.h>
+#include <palrstyp.h>
+#include <drkkexui.h>
 
 //
 // INCLUDE THESE LAST
@@ -735,6 +737,41 @@ DrawDecal( IImageSource    *pDecal,
 
 ////////////////////////////////////////
 
+// The pages and their areas come in two sizes: the classic one (552 x 360, the
+// areas' places in p000ra.bin counted in it) and Nightdive's, four times that.
+#define AMAP_PAGE_WIDTH 552
+
+// a large page, with its areas, at the classic size
+static BOOL large_page(int page, cDynArray<uint16_t>& bits, grs_bitmap* out)
+{
+   int w, h; 
+   unsigned int* px; 
+   if (!DarkAutomapPicture(page,&w,&h,&px))
+      return FALSE; 
+   const int scale = (w + AMAP_PAGE_WIDTH / 2) / AMAP_PAGE_WIDTH; 
+   if (scale < 1)
+      return FALSE; 
+   const int sw = w / scale, sh = h / scale; 
+   bits.SetSize(sw * sh); 
+   for (int y = 0; y < sh; ++y)
+      for (int x = 0; x < sw; ++x)
+      {
+         int r = 0, g = 0, b = 0; 
+         for (int j = 0; j < scale; ++j)
+            for (int i = 0; i < scale; ++i)
+            {
+               const unsigned int c = px[(y * scale + j) * w + x * scale + i]; 
+               r += c & 255; 
+               g += (c >> 8) & 255; 
+               b += (c >> 16) & 255; 
+            }
+         const int n = scale * scale; 
+         bits[y * sw + x] = (uint16_t)(((r / n) >> 3) << 11 | ((g / n) >> 2) << 5 | ((b / n) >> 3)); 
+      }
+   gr_init_bitmap(out,(uchar*)&bits[0],BMT_FLAT16,BMF_RGB_565,sw,sh); 
+   return TRUE; 
+}
+
 void cAutomap::RedrawDisplay()
 {
    RedrawButtons(); 
@@ -755,12 +792,21 @@ void cAutomap::RedrawDisplay()
    int numDecals, decal;
    ulong *pVisitedDecals;
 
+   // Nightdive's pages, four times the size of this one's window: the page
+   // and its areas together, brought down to it
+   cDynArray<uint16_t> smallPage; 
+   grs_bitmap smallMap; 
+   const BOOL bLarge = map->w >= AMAP_PAGE_WIDTH * 3 / 2 && large_page(mPageNum,smallPage,&smallMap); 
+
    Rect& mapr = mRects[(int)kMap]; 
 
    GUIcompose c;
    GUIsetup(&c,&mapr,ComposeFlagRead,GUI_CANV_ANY); 
    
-   gr_bitmap(map,0,0); 
+   if (bLarge)
+      gr_bitmap(&smallMap,0,0); 
+   else
+      gr_bitmap(map,0,0); 
 
    Assert_((missdata->num < MAX_MISSION_MAPS) && (missdata->num >= 0));
    sAutomapProperty* prop = map_player_pos(); 
@@ -774,7 +820,7 @@ void cAutomap::RedrawDisplay()
    pVisitedDecals = &(gVisited.visited[missdata->num][mPageNum][0]);
    sprintf(buf,"%s/p%03dra",missdata->path,mPageNum); 
    FetchUIRects(buf, tmpRects);
-   numDecals = tmpRects.Size();
+   numDecals = bLarge ? 0 : tmpRects.Size();
    if (numDecals > MAX_AMAP_DECALS_PER_PAGE)
    {
       Warning(("Automap page %d has %d decals; only the first %d are supported\n",
@@ -1185,6 +1231,9 @@ static cAutomap* gpAutomap = NULL;
 
 void SwitchToDarkAutomapMode(BOOL push) 
 {
+   // (the Remastered's own: its in-game menu's map page)
+   if (DarkKexUIShow("sim_map.rml", push))
+      return; 
    if (gpAutomap)
    {
       IPanelMode* panel = gpAutomap->GetPanelMode(); 
@@ -1359,6 +1408,51 @@ int DarkAutomapPlayerPage(void)
    return prop ? (int)prop->page : -1; 
 }
 
+// colours as mungeColor has them, for a picture with colours of its own
+static void munge_pixels(uint32_t* px, int count, BOOL here)
+{
+   // (each part by itself but for one thing, dark or bright by all three)
+   uchar dark[3][256], bright[3][256]; 
+   for (int i = 0; i < 256; ++i)
+   {
+      uchar in[3], out[3]; 
+      for (int k = 0; k < 3; ++k)
+      {
+         in[0] = in[1] = in[2] = 0; 
+         in[k] = (uchar)i; 
+         if (!here)
+            mungeColor(out,in,FALSE); 
+         else
+            out[k] = (uchar)(i * (1.0f - darkenRGB[k])); 
+         dark[k][i] = out[k]; 
+         bright[k][i] = here ? (uchar)(255 - ((255 - i) * (1.0f - brightenRGB[k]))) : out[k]; 
+      }
+   }
+   for (int i = 0; i < count; ++i)
+   {
+      const uint32_t c = px[i]; 
+      const int r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255; 
+      const uchar (*t)[256] = (r + g + b) / 3 >= splitPoint ? bright : dark; 
+      px[i] = (c & 0xff000000u) | t[0][r] | (t[1][g] << 8) | ((uint32_t)t[2][b] << 16); 
+   }
+}
+
+// a page's or an area's picture in RGBA: one of 256 colours by the colours it
+// has with it (the classic panel put a page's in force for the whole screen)
+static BOOL map_picture(IImageSource* source, grs_bitmap* bm, uint32_t* out)
+{
+   if (bm->type != BMT_FLAT8 || bm->align != 0)
+      return DarkBitmapRGBA(bm,NULL,out); 
+   AutoAppIPtr(ResMan); 
+   IRes* pal = pResMan->Retype(static_cast<IRes*>(source),RESTYPE_PALETTE,0); 
+   const uchar* colours = pal ? (const uchar*)pal->Lock() : NULL; 
+   const BOOL ok = DarkBitmapRGBA(bm,colours,out); 
+   if (colours)
+      pal->Unlock(); 
+   SafeRelease(pal); 
+   return ok; 
+}
+
 BOOL DarkAutomapPicture(int page, int* outW, int* outH, unsigned int** outPixels)
 {
    static cDynArray<uint32_t> pixels; 
@@ -1373,11 +1467,15 @@ BOOL DarkAutomapPicture(int page, int* outW, int* outH, unsigned int** outPixels
    grs_bitmap* map = (grs_bitmap*)mapsrc->Lock(); 
    const int w = map->w, h = map->h; 
    pixels.SetSize(w*h); 
-   BOOL ok = DarkBitmapRGBA(map,NULL,&pixels[0]); 
+   BOOL ok = map_picture(mapsrc,map,&pixels[0]); 
    mapsrc->Unlock(); 
    SafeRelease(mapsrc); 
    if (!ok)
       return FALSE; 
+   // the page's size to the classic one's
+   int scale = (w + AMAP_PAGE_WIDTH / 2) / AMAP_PAGE_WIDTH; 
+   if (scale < 1)
+      scale = 1; 
 
    sAutomapProperty* prop = PlayerObject() && g_pRooms ? map_player_pos() : NULL; 
    if (prop)
@@ -1407,25 +1505,45 @@ BOOL DarkAutomapPicture(int page, int* outW, int* outH, unsigned int** outPixels
          if (!img)
             continue; 
          grs_bitmap* bm = (grs_bitmap*)img->Lock(); 
-         // its colours as DrawDecal has them
-         uchar munged[256*3]; 
-         const uchar* pal = bm->type == BMT_FLAT8 ? palmgr_get_pal(bm->align) : NULL; 
-         if (pal)
-            for (int i = 0; i < 256; ++i)
-               mungeColor(&munged[i*3],(uchar*)&pal[i*3],isHere || gImEverywhere == AMAP_IM_EVERYWHERE); 
          decal.SetSize(bm->w*bm->h); 
-         if (DarkBitmapRGBA(bm,pal ? munged : NULL,&decal[0]))
+         if (map_picture(img,bm,&decal[0]))
          {
-            const int x0 = rects[d].ul.x, y0 = rects[d].ul.y; 
-            for (int y = 0; y < bm->h; ++y)
-               for (int x = 0; x < bm->w; ++x)
+            // its colours as DrawDecal has them
+            munge_pixels(&decal[0],bm->w*bm->h,isHere || gImEverywhere == AMAP_IM_EVERYWHERE); 
+            // (its size to the classic one's, by its place's; not always the page's)
+            const int placeW = rects[d].lr.x - rects[d].ul.x; 
+            int own = placeW > 0 ? (bm->w + placeW / 2) / placeW : scale; 
+            if (own < 1)
+               own = 1; 
+            const int x0 = rects[d].ul.x * scale, y0 = rects[d].ul.y * scale; 
+            const int dw = bm->w * scale / own, dh = bm->h * scale / own; 
+            for (int y = 0; y < dh; ++y)
+            {
+               const int ty = y0 + y; 
+               if (ty < 0 || ty >= h)
+                  continue; 
+               const uint32_t* row = &decal[(y * own / scale) * bm->w]; 
+               for (int x = 0; x < dw; ++x)
                {
-                  const int tx = x0 + x, ty = y0 + y; 
-                  const uint32_t c = decal[y*bm->w+x]; 
-                  if (tx < 0 || ty < 0 || tx >= w || ty >= h || (c >> 24) == 0)
+                  const int tx = x0 + x; 
+                  if (tx < 0 || tx >= w)
                      continue; 
-                  pixels[ty*w+tx] = c; 
+                  const uint32_t c = own == scale ? row[x] : row[x * own / scale]; 
+                  const uint32_t a = c >> 24; 
+                  if (a == 0)
+                     continue; 
+                  uint32_t& to = pixels[ty*w+tx]; 
+                  if (a == 255)
+                     to = c; 
+                  else
+                  {
+                     uint32_t mix = 0xff000000u; 
+                     for (int k = 0; k < 24; k += 8)
+                        mix |= ((((c >> k) & 255) * a + ((to >> k) & 255) * (255 - a)) / 255) << k; 
+                     to = mix; 
+                  }
                }
+            }
          }
          img->Unlock(); 
          SafeRelease(img); 
@@ -1434,4 +1552,70 @@ BOOL DarkAutomapPicture(int page, int* outW, int* outH, unsigned int** outPixels
    *outH = h; 
    *outPixels = &pixels[0]; 
    return TRUE; 
+}
+
+//
+// The notes on the pages, the classic map's (kept in the saved game as it
+// kept them), for the Remastered menus' map: places in the classic page's
+// own 552 x 360.
+//
+
+static Point map_place()
+{
+   static Point at; 
+   static BOOL found = FALSE; 
+   if (!found)
+   {
+      // (a note's place is counted from the classic panel's corner)
+      cRectArray rects; 
+      at.x = 34; 
+      at.y = 25; 
+      if (FetchUIRects("mapr",rects) && rects.Size() > 0)
+         at = rects[0].ul; 
+      found = TRUE; 
+   }
+   return at; 
+}
+
+int DarkAutomapNoteCount(void)
+{
+   return gAnnotations.Size(); 
+}
+
+BOOL DarkAutomapNoteGet(int note, int* page, int* x, int* y, const char** text)
+{
+   if (note < 0 || note >= gAnnotations.Size())
+      return FALSE; 
+   const Point at = map_place(); 
+   *page = gAnnotations[note].page; 
+   *x = gAnnotations[note].x - at.x; 
+   *y = gAnnotations[note].y - at.y; 
+   *text = gAnnotations[note].text; 
+   return TRUE; 
+}
+
+int DarkAutomapNoteAdd(int page, int x, int y, const char* text)
+{
+   const Point at = map_place(); 
+   sAmapAnnotation note; 
+   memset(&note,0,sizeof(note)); 
+   note.page = page; 
+   note.x = x + at.x; 
+   note.y = y + at.y; 
+   strncpy(note.text,text,MAX_ANNOT_CHARS-1); 
+   return gAnnotations.Append(note); 
+}
+
+void DarkAutomapNoteText(int note, const char* text)
+{
+   if (note < 0 || note >= gAnnotations.Size())
+      return; 
+   memset(gAnnotations[note].text,0,MAX_ANNOT_CHARS); 
+   strncpy(gAnnotations[note].text,text,MAX_ANNOT_CHARS-1); 
+}
+
+void DarkAutomapNoteDelete(int note)
+{
+   if (note >= 0 && note < gAnnotations.Size())
+      gAnnotations.DeleteItem(note); 
 }

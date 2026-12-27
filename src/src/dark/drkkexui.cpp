@@ -626,6 +626,7 @@ int thief_map_refresh(lua_State*)
    else
       kexui::ThiefSetMapPicture(nullptr, 0, 0);
    kexui::ThiefSetMapPages(g_mapPage - lo, hi - lo + 1);
+   kexui::ThiefSetMapNotesPage(g_mapPage);
    return 0;
 }
 
@@ -1836,6 +1837,8 @@ BOOL DarkKexUIInit(void)
    kexui::SetBindHooks(kexui::BindHooks{bind_keys, bind_start, bind_reset, bind_clear});
    kexui::SetVideoDecoder(MovieBackendLoopOpen, MovieBackendLoopFrame, MovieBackendLoopClose);
    kexui::SetMoviePlayer([](const char* path) { MoviePanelPath(path); });
+   kexui::SetMapNoteHooks(kexui::MapNoteHooks{DarkAutomapNoteCount, DarkAutomapNoteGet, DarkAutomapNoteAdd,
+                                              DarkAutomapNoteText, DarkAutomapNoteDelete});
    kexui::SetPortOptions(DarkRenderOptionsTitle(), DarkRenderOptionRows, DarkRenderOptionLabel,
                          DarkRenderOptionValue, DarkRenderOptionChange);
    g_panel = new cKexUIPanel;

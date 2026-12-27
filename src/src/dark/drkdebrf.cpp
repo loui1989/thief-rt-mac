@@ -798,6 +798,9 @@ static cObjectives* gpObjectives = NULL;
 
 void SwitchToObjectivesMode(BOOL push) 
 {
+   // (the Remastered's own: its in-game menu's objectives page)
+   if (DarkKexUIShow("sim_goals.rml", push))
+      return; 
    if (!gpObjectives)
       gpObjectives = new cObjectives; 
    IPanelMode* panel = gpObjectives->GetPanelMode(); 

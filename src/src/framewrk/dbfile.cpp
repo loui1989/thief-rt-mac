@@ -757,7 +757,8 @@ static BOOL suppress_profile_chunk(const TagFileTag& tag)
    // DarkSaveGame appends a freshly generated checkpoint after dbSaveTagFile
    // returns.  Replaying the source checkpoint here would reserve MISSTART
    // first and make that authoritative write collide with it.
-   if (!strcmp(tag.label,"MISSTART"))
+   // SAVECAMPGN (whose the save is) is written there too.
+   if (!strcmp(tag.label,"MISSTART") || !strcmp(tag.label,"SAVECAMPGN"))
       return TRUE;
    if (gDBWriteProfile == kDBWriteRetail)
       return !strcmp(tag.label,"WREXT") ||

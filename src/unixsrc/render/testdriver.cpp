@@ -115,7 +115,7 @@ void to_window(SDL_Window *w, float x, float y, int &wx, int &wy)
    wy = int(y * wh / 1080.0f + 0.5f);
 }
 
-void mouse(SDL_Window *w, const std::string &arg, int clicks)
+void mouse(SDL_Window *w, const std::string &arg, int clicks, int button = SDL_BUTTON_LEFT)
 {
    float x = 0, y = 0;
    if (sscanf(arg.c_str(), "%f,%f", &x, &y) != 2)
@@ -134,7 +134,7 @@ void mouse(SDL_Window *w, const std::string &arg, int clicks)
          SDL_Event b = {};
          b.type = type;
          b.button.windowID = id;
-         b.button.button = SDL_BUTTON_LEFT;
+         b.button.button = Uint8(button);
          b.button.state = type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
          b.button.clicks = Uint8(c);
          b.button.x = wx;
@@ -288,6 +288,28 @@ void Tick(SDL_Window *w)
          mouse(w, arg, verb == "move" ? 0 : verb == "click" ? 1 : 2);
          say(verb.c_str(), arg);
          // (a moment between it and what comes next: the frame to take it in)
+         s.resume = Clock::now() + std::chrono::milliseconds(150);
+         return;
+      }
+      if (verb == "rclick") {
+         mouse(w, arg, 1, SDL_BUTTON_RIGHT);
+         say("rclick", arg);
+         s.resume = Clock::now() + std::chrono::milliseconds(150);
+         return;
+      }
+      if (verb == "type") {   // text typed (+ a space)
+         std::string text = arg;
+         for (char &c : text)
+            if (c == '+')
+               c = ' ';
+         for (size_t i = 0; i < text.size(); i += 16) {
+            SDL_Event e = {};
+            e.type = SDL_TEXTINPUT;
+            e.text.windowID = w ? SDL_GetWindowID(w) : 0;
+            strncpy(e.text.text, text.substr(i, 16).c_str(), sizeof(e.text.text) - 1);
+            SDL_PushEvent(&e);
+         }
+         say("type", arg);
          s.resume = Clock::now() + std::chrono::milliseconds(150);
          return;
       }

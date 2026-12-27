@@ -499,6 +499,26 @@ bool virtual_file(const std::string &rel, std::string &out)
          out.insert(head, "<style>img.noimage { display: none; }</style>\n");
       return true;
    }
+   if (rel == "menu/pre_map.rml") {
+      // (its arrows, which no font of theirs has: the ones of the map page
+      // in the game)
+      out = read_all(g_root + "/" + rel);
+      for (const auto &a : {std::pair<const char *, const char *>{"&#x25C0;", "<map_arrow class=\"left\"/>"},
+                            {"&#x25B6;", "<map_arrow class=\"right\"/>"}}) {
+         const size_t at = out.find(a.first);
+         if (at != std::string::npos)
+            out.replace(at, strlen(a.first), a.second);
+      }
+      const size_t head = out.find("</head>");
+      if (head != std::string::npos)
+         out.insert(head, "<style>map_arrow { display: inline-block; width: 34dp; height: 40dp; vertical-align: middle; }\n"
+                          "map_arrow.left { decorator: image(arrow_left_idle contain); }\n"
+                          "map_arrow.right { decorator: image(arrow_right_idle contain); }\n"
+                          "map_paginator_button:hover map_arrow.left { decorator: image(arrow_left_hover contain); }\n"
+                          "map_paginator_button:hover map_arrow.right { decorator: image(arrow_right_hover contain); }"
+                          "</style>\n");
+      return true;
+   }
    if (rel == "menu/dialog_campaigns.rml") {
       // (a campaign with no picture: none, rather than an empty box)
       out = read_all(g_root + "/" + rel);
@@ -1345,6 +1365,12 @@ const uint32_t *Render(int width, int height, double seconds)
    return g_renderer.Pixels();
 }
 
+void MousePosition(int &x, int &y)
+{
+   x = g_mouseX;
+   y = g_mouseY;
+}
+
 void MouseMove(int x, int y, int modifiers)
 {
    g_mouseX = x;
@@ -1413,6 +1439,9 @@ bool Key(int sdlScancode, bool down, int modifiers)
    const Rml::Input::KeyIdentifier k = key_of(sdlScancode);
    if (k == Rml::Input::KI_UNKNOWN)
       return false;
+   // (a note being written on the map has the keys)
+   if (down && MapNoteKey(k, (modifiers & Rml::Input::KM_SHIFT) != 0))
+      return true;
    bool propagated;
    if (down) {
       propagated = g_context->ProcessKeyDown(k, modifiers);
@@ -1471,6 +1500,9 @@ void PadButton(const char *kexName, bool down)
             return;
          }
    }
+   // (on the map: X writes a note where the pointer is, Y takes one away)
+   if ((!strcmp(kexName, "face_left") && MapNotePad(false)) || (!strcmp(kexName, "face_up") && MapNotePad(true)))
+      return;
    g_context->ProcessKeyDown(k, 0);
 }
 

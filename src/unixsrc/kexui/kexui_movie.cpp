@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -222,13 +223,27 @@ void SetVideoDecoder(void *(*open)(const char *path, int looping),
 namespace {
 std::vector<uint32_t> g_mapPixels;
 int g_mapW = 0, g_mapH = 0, g_mapSerial = 0;
+MapNoteHooks g_notes;
+int g_mapNotesPage = -1;   // (the game's number of the page shown)
 
+// The notes are counted in the classic page's pixels, whatever the picture's
+constexpr float kPageW = 552.0f;
+constexpr size_t kNoteBytes = 127;
+
+class KexMap;
+KexMap *g_map = nullptr;   // (the one last made: a page has one)
+
+// The page, and the notes on it: a click where there is none begins one, on
+// one goes on with it; typed until a click elsewhere, Return or Escape
+// (Shift+Return: another line). The right button takes one away.
 class KexMap : public Rml::Element
 {
 public:
-   explicit KexMap(const Rml::String &tag) : Rml::Element(tag) {}
+   explicit KexMap(const Rml::String &tag) : Rml::Element(tag) { g_map = this; }
    ~KexMap() override
    {
+      if (g_map == this)
+         g_map = nullptr;
       if (m_geometry)
          kexui::Renderer().ReleaseGeometry(m_geometry);
       if (m_texture)
@@ -255,8 +270,8 @@ protected:
          if (m_geometry)
             kexui::Renderer().ReleaseGeometry(m_geometry);
          // the page whole, as large as fits, in the middle
-         const float fit = std::min(size.x / g_mapW, size.y / g_mapH);
-         const float w = g_mapW * fit, h = g_mapH * fit, x = (size.x - w) / 2, y = (size.y - h) / 2;
+         float x, y, w, h;
+         place(size, x, y, w, h);
          const Rml::ColourbPremultiplied white(255, 255, 255, 255);
          Rml::Vertex v[4];
          v[0] = {{x, y}, white, {0, 0}};
@@ -271,15 +286,283 @@ protected:
       kexui::Renderer().RenderGeometry(m_geometry, GetAbsoluteOffset(Rml::BoxArea::Content), m_texture);
    }
 
+   void OnUpdate() override
+   {
+      Rml::Element::OnUpdate();
+      if (m_editing && m_page != g_mapNotesPage)
+         finish();
+      m_page = g_mapNotesPage;
+      const Rml::Vector2f size = GetBox().GetSize(Rml::BoxArea::Content);
+      const bool caret = m_editing && std::fmod(Rml::GetSystemInterface()->GetElapsedTime(), 1.0) < 0.6;
+      if (!m_dirty && size == m_notesSize && m_notesSerial == g_mapSerial && caret == m_caret)
+         return;
+      m_dirty = false;
+      m_notesSize = size;
+      m_notesSerial = g_mapSerial;
+      m_caret = caret;
+      write_notes(size);
+   }
+
+   void ProcessDefaultAction(Rml::Event &ev) override
+   {
+      Rml::Element::ProcessDefaultAction(ev);
+      if (ev == Rml::EventId::Mousedown) {
+         float x, y;
+         if (!on_page(ev.GetParameter("mouse_x", 0.0f), ev.GetParameter("mouse_y", 0.0f), x, y))
+            return;
+         const int button = ev.GetParameter("button", 0);
+         if (button == 0)
+            write_at(x, y);
+         else if (button == 1)
+            clear_at(x, y);
+      } else if (ev == Rml::EventId::Blur)
+         finish();
+      else if (m_editing && ev == Rml::EventId::Textinput) {
+         const Rml::String text = ev.GetParameter("text", Rml::String());
+         if (!text.empty() && (unsigned char)text[0] >= 32)
+            type(text);
+      }
+   }
+
+public:
+   void Pad(bool clear)
+   {
+      Rml::Context *ctx = GetContext();
+      float x, y;
+      int mx = 0, my = 0;
+      MousePosition(mx, my);
+      if (!ctx || !on_page(float(mx), float(my), x, y))
+         return;
+      if (clear)
+         clear_at(x, y);
+      else if (m_editing)
+         finish();
+      else
+         write_at(x, y);
+   }
+   bool Editing() const { return m_editing; }
+   void Key(int k)
+   {
+      if (k == Rml::Input::KI_BACK || k == Rml::Input::KI_DELETE) {
+         while (!m_text.empty() && ((unsigned char)m_text.back() & 0xc0) == 0x80)
+            m_text.pop_back();
+         if (!m_text.empty())
+            m_text.pop_back();
+         keep();
+      } else if (k == Rml::Input::KI_RETURN || k == Rml::Input::KI_NUMPADENTER)
+         type("\n");
+   }
+   void Finish() { finish(); }
+
 private:
+   // where the page is in the element: whole, as large as fits, in the middle
+   static void place(Rml::Vector2f size, float &x, float &y, float &w, float &h)
+   {
+      const float fit = std::min(size.x / g_mapW, size.y / g_mapH);
+      w = g_mapW * fit;
+      h = g_mapH * fit;
+      x = (size.x - w) / 2;
+      y = (size.y - h) / 2;
+   }
+
+   // a place on the screen, in the classic page's pixels
+   bool on_page(float sx, float sy, float &px, float &py)
+   {
+      if (g_mapPixels.empty() || !g_notes.count)
+         return false;
+      const Rml::Vector2f size = GetBox().GetSize(Rml::BoxArea::Content), at = GetAbsoluteOffset(Rml::BoxArea::Content);
+      float x, y, w, h;
+      place(size, x, y, w, h);
+      px = (sx - at.x - x) / w * kPageW;
+      py = (sy - at.y - y) / w * kPageW;
+      return px >= 0 && py >= 0 && px < kPageW && py < kPageW * h / w;
+   }
+
+   // the note there, -1 for none
+   int note_at(float px, float py)
+   {
+      const Rml::Vector2f size = GetBox().GetSize(Rml::BoxArea::Content);
+      float x, y, w, h;
+      place(size, x, y, w, h);
+      const float one = kPageW / w;   // (a pixel of ours in the page's)
+      for (int i = g_notes.count() - 1; i >= 0; --i) {
+         int page, nx, ny;
+         const char *text = "";
+         if (!g_notes.get(i, &page, &nx, &ny, &text) || page != g_mapNotesPage)
+            continue;
+         float tw = 0, th = 0;
+         extent(text, tw, th);
+         tw = std::max(tw * one, 8.0f);
+         th = std::max(th * one, 8.0f);
+         if (px >= nx - tw / 2 - 2 && px < nx + tw / 2 + 2 && py >= ny - 2 && py < ny + th + 2)
+            return i;
+      }
+      return -1;
+   }
+
+   // a note's size as it is written: its element's
+   void extent(const std::string &text, float &w, float &h)
+   {
+      w = h = 0;
+      Rml::Element *like = nullptr;
+      for (int i = 0; i < GetNumChildren(); ++i)
+         if (GetChild(i)->GetTagName() == "map_note")
+            like = GetChild(i);
+      if (!like)
+         return;
+      const float line = like->GetLineHeight();
+      size_t a = 0;
+      while (a <= text.size()) {
+         size_t b = text.find('\n', a);
+         if (b == std::string::npos)
+            b = text.size();
+         w = std::max(w, float(Rml::ElementUtilities::GetStringWidth(like, text.substr(a, b - a))));
+         h += line;
+         a = b + 1;
+      }
+   }
+
+   void write_at(float px, float py)
+   {
+      const int at = note_at(px, py);
+      if (m_editing && at >= 0 && at == m_note)
+         return;
+      finish();
+      // (one gone empty was before it: found again)
+      m_note = note_at(px, py);
+      m_text.clear();
+      if (m_note >= 0) {
+         int page, x, y;
+         const char *text = "";
+         g_notes.get(m_note, &page, &x, &y, &text);
+         m_x = x;
+         m_y = y;
+         m_text = text;
+      } else {
+         m_x = int(px + 0.5f);
+         m_y = int(py + 0.5f);
+      }
+      m_editing = m_dirty = true;
+      m_page = g_mapNotesPage;
+      Focus();
+   }
+
+   void clear_at(float px, float py)
+   {
+      finish();
+      const int at = note_at(px, py);
+      if (at >= 0)
+         g_notes.remove(at);
+      m_dirty = true;
+   }
+
+   void type(const std::string &text)
+   {
+      if (m_text.size() + text.size() > kNoteBytes)
+         return;
+      m_text += text;
+      keep();
+   }
+
+   // (kept as it is typed: leaving the page any way loses nothing)
+   void keep()
+   {
+      m_dirty = true;
+      if (m_note >= 0)
+         g_notes.text(m_note, m_text.c_str());
+      else if (!m_text.empty())
+         m_note = g_notes.add(m_page, m_x, m_y, m_text.c_str());
+   }
+
+   void finish()
+   {
+      if (!m_editing)
+         return;
+      m_editing = false;
+      m_dirty = true;
+      if (m_note >= 0 && m_text.find_first_not_of(" \n") == std::string::npos)
+         g_notes.remove(m_note);
+      m_note = -1;
+      m_text.clear();
+   }
+
+   void write_notes(Rml::Vector2f size)
+   {
+      while (GetNumChildren() > 0)
+         RemoveChild(GetFirstChild());
+      if (g_mapPixels.empty() || !g_notes.count || size.x < 4 || size.y < 4 || !GetOwnerDocument())
+         return;
+      float x, y, w, h;
+      place(size, x, y, w, h);
+      const auto put = [&](const std::string &text, int nx, int ny) {
+         Rml::ElementPtr note = GetOwnerDocument()->CreateElement("map_note");
+         // (its middle where it was put: a box as wide as the page about it)
+         char css[400];
+         snprintf(css, sizeof(css),
+                  "position:absolute;display:block;pointer-events:none;white-space:pre;text-align:center;"
+                  "width:%.1fpx;left:%.1fpx;top:%.1fpx;font-size:%.1fpx;line-height:1.15em;color:#140c04;font-family:Marcellus;"
+                  "font-effect:glow(%.0fpx %.0fpx 0px 0px #f2ebd0);",
+                  w, x + nx * w / kPageW - w / 2, y + ny * w / kPageW, 16.0f * w / kPageW, std::max(1.0f, w / kPageW * 0.6f),
+                  std::max(2.0f, w / kPageW * 1.6f));
+         note->SetAttribute("style", css);
+         Rml::Element *e = AppendChild(std::move(note));
+         size_t a = 0;
+         for (bool first = true; a <= text.size(); first = false) {
+            size_t b = text.find('\n', a);
+            if (b == std::string::npos)
+               b = text.size();
+            if (!first)
+               e->AppendChild(GetOwnerDocument()->CreateElement("br"));
+            e->AppendChild(GetOwnerDocument()->CreateTextNode(text.substr(a, b - a)));
+            a = b + 1;
+         }
+      };
+      for (int i = 0; i < g_notes.count(); ++i) {
+         int page, nx, ny;
+         const char *text = "";
+         if (g_notes.get(i, &page, &nx, &ny, &text) && page == g_mapNotesPage && !(m_editing && i == m_note))
+            put(text, nx, ny);
+      }
+      // (the one being written, last: extent() measures by it too)
+      put(m_editing ? m_text + (m_caret ? "|" : " ") : std::string(), m_editing ? m_x : 0, m_editing ? m_y : 0);
+   }
+
    int m_serial = -1;
    Rml::TextureHandle m_texture = 0;
    Rml::CompiledGeometryHandle m_geometry = 0;
    Rml::Vector2f m_size{-1, -1};
+
+   bool m_editing = false, m_dirty = true, m_caret = false;
+   int m_note = -1, m_x = 0, m_y = 0, m_page = -1, m_notesSerial = -1;
+   std::string m_text;
+   Rml::Vector2f m_notesSize{-1, -1};
 };
 
 Rml::ElementInstancerGeneric<KexMap> g_mapElement;
 } // namespace
+
+void SetMapNoteHooks(const MapNoteHooks &hooks) { g_notes = hooks; }
+void ThiefSetMapNotesPage(int page) { g_mapNotesPage = page; }
+
+// (kexui.cpp, before the page has a key: true, it was the note's)
+bool MapNoteKey(int key, bool shift)
+{
+   if (!g_map || !g_map->Editing())
+      return false;
+   if (key == Rml::Input::KI_ESCAPE || ((key == Rml::Input::KI_RETURN || key == Rml::Input::KI_NUMPADENTER) && !shift))
+      g_map->Finish();
+   else
+      g_map->Key(key);
+   return true;
+}
+
+bool MapNotePad(bool clear)
+{
+   if (!g_map || !g_map->IsVisible(true))
+      return false;
+   g_map->Pad(clear);
+   return true;
+}
 
 void ThiefSetMapPicture(const uint32_t *rgba, int w, int h)
 {
