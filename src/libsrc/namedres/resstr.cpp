@@ -9,6 +9,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include <cstdio>
 #include <cstring>
 
@@ -23,8 +24,12 @@
 // names, the reworked missions' hints. The file: ResStringSetLocalization's
 // (localization/loc_english.txt), lines of a key and its text, as
 //    Key = "text"     $Key "text"     Key: "text"     Key text
+// under headings that say whose they are, by the file's place in the game:
+// [books/m21astro], [intrface/miss21/goals], [strings/objnames]. Each book has
+// a $page_0 of its own, each mission a $text_0 (its first objective).
 namespace
 {
+// ("heading\nkey", and a key alone: its text if it has one only, else empty)
 std::unordered_map<std::string, std::string>* g_pLocalization = nullptr;
 
 std::string LocKey(const char* s, size_t n)
@@ -44,6 +49,7 @@ extern "C" void ResStringSetLocalization(const char* path)
 	if (!f)
 		return;
 	g_pLocalization = new std::unordered_map<std::string, std::string>{};
+	std::string section;
 	char line[8192];
 	while (fgets(line, sizeof(line), f))
 	{
@@ -53,6 +59,12 @@ extern "C" void ResStringSetLocalization(const char* path)
 			p += 3;
 		while (*p == ' ' || *p == '\t')
 			++p;
+		if (*p == '[')
+		{
+			const char* end = strchr(p, ']');
+			section = end ? LocKey(p + 1, static_cast<size_t>(end - p - 1)) : "";
+			continue;
+		}
 		if (*p == '"')
 			++p;
 		if (*p == '$')
@@ -67,6 +79,9 @@ extern "C" void ResStringSetLocalization(const char* path)
 			++p;
 		while (*p == ' ' || *p == '\t' || *p == '=' || *p == ':' || *p == ',')
 			++p;
+		// ($key <ps4 ps5>: a console's)
+		if (*p == '<')
+			continue;
 		std::string text;
 		if (*p == '"')
 		{
@@ -87,21 +102,98 @@ extern "C" void ResStringSetLocalization(const char* path)
 			while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
 				text.pop_back();
 		}
-		if (!text.empty())
-			(*g_pLocalization)[LocKey(key, keyLen)] = text;
+		if (text.empty())
+			continue;
+		const std::string name = LocKey(key, keyLen);
+		(*g_pLocalization)[section + '\n' + name] = text;
+		const auto alone = g_pLocalization->emplace(name, text);
+		if (!alone.second && alone.first->second != text)
+			alone.first->second.clear();
 	}
 	fclose(f);
 }
 
-static const char* ResStringLocalized(const char* text)
+// The headings a file's strings may be under, nearest first: "intrface/miss21/
+// goals" of ".../intrface/miss21/english/goals.str" (its language left out),
+// then with less of its path.
+static std::vector<std::string> ResStringSections(IRes* pRes, const char* pName)
+{
+	std::vector<std::string> out;
+	if (!g_pLocalization)
+		return out;
+	char* pPath = nullptr;
+	char* pVariant = nullptr;
+	pRes->GetCanonPathName(&pPath);
+	pRes->GetVariant(&pVariant);
+	std::vector<std::string> parts;
+	const auto add = [&parts](const char* s)
+	{
+		std::string part;
+		for (; s; ++s)
+		{
+			if (*s && *s != '/' && *s != '\\')
+			{
+				part += static_cast<char>(tolower(static_cast<unsigned char>(*s)));
+				continue;
+			}
+			if (!part.empty() && part != ".")
+				parts.push_back(part);
+			part.clear();
+			if (!*s)
+				break;
+		}
+	};
+	add(pPath);
+	std::string file = LocKey(pName, strlen(pName));
+	const size_t slash = file.find_last_of("/\\");
+	if (slash != std::string::npos)
+		file.erase(0, slash + 1);
+	const size_t dot = file.rfind('.');
+	if (dot != std::string::npos)
+		file.erase(dot);
+	// (the path with the file's own name at its end, or without)
+	if (!parts.empty() && (parts.back() == file || parts.back() == file + ".str"))
+		parts.pop_back();
+	if (pPath)
+		free(pPath);
+	if (pVariant)
+		free(pVariant);
+	// with the last folder, and without it: the language's
+	for (int without = 0; without < 2; ++without)
+	{
+		if (without)
+		{
+			if (parts.empty())
+				break;
+			parts.pop_back();
+		}
+		for (size_t from = 0; from <= parts.size(); ++from)
+		{
+			std::string s;
+			for (size_t i = from; i < parts.size(); ++i)
+				s += parts[i] + '/';
+			out.push_back(s + file);
+		}
+	}
+	return out;
+}
+
+static const char* ResStringLocalized(const char* text, const std::vector<std::string>& sections)
 {
 	if (!g_pLocalization || text[0] != '$' || !text[1])
 		return nullptr;
 	for (const char* c = text + 1; *c; ++c)
 		if (!(isalnum(static_cast<unsigned char>(*c)) || *c == '_' || *c == '.' || *c == '-'))
 			return nullptr;
-	auto it = g_pLocalization->find(LocKey(text + 1, strlen(text + 1)));
-	return it == g_pLocalization->end() ? nullptr : it->second.c_str();
+	const std::string key = LocKey(text + 1, strlen(text + 1));
+	for (const auto& section : sections)
+	{
+		const auto it = g_pLocalization->find(section + '\n' + key);
+		if (it != g_pLocalization->end())
+			return it->second.c_str();
+	}
+	const auto it = g_pLocalization->find(key);
+	return it == g_pLocalization->end() || it->second.empty() ? nullptr : it->second.c_str();
 }
 
 class cStringResIndexHash;
@@ -179,6 +271,8 @@ void* cStringResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride
 
 	pTable->LookupTable = new cStringResIndexHash{};
 
+	static const bool s_tell = getenv("THIEF_TEST_SAY") != nullptr;   // (a test run's)
+	const std::vector<std::string> sections = ResStringSections(this, GetName());
 	auto finished = false;
 	char name[64]{};
 	while (!finished)
@@ -265,9 +359,11 @@ void* cStringResource::LoadData(ulong* pSize, ulong* pTimestamp, IResMemOverride
 
 		pBlock.Append('\0');
 		// ("$Key": the localization's text instead)
-		if (const char* localized = ResStringLocalized(static_cast<const char*>(pBlock.GetBlock()) + stringStart))
+		if (const char* localized = ResStringLocalized(static_cast<const char*>(pBlock.GetBlock()) + stringStart, sections))
 		{
 			const std::string text = localized;
+			if (s_tell)
+				fprintf(stderr, "String: %s %s -> \"%.60s\"\n", GetName(), name, localized);
 			pBlock.SetSize(stringStart);
 			for (char ch : text)
 				pBlock.Append(ch);
